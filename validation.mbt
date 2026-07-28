@@ -64,6 +64,57 @@ fn same_label_set(left : Array[Label], right : Array[Label]) -> Bool {
 }
 
 ///|
+fn same_label_group_ignoring(
+  left : Array[Label],
+  right : Array[Label],
+  ignored : String,
+) -> Bool {
+  let mut left_count = 0
+  let mut right_count = 0
+  for label in left {
+    if label.name != ignored {
+      left_count += 1
+    }
+  }
+  for label in right {
+    if label.name != ignored {
+      right_count += 1
+    }
+  }
+  if left_count != right_count {
+    return false
+  }
+  for label in left {
+    if label.name == ignored {
+      continue
+    }
+    let mut found = false
+    for candidate in right {
+      if candidate.name != ignored && candidate == label {
+        found = true
+        break
+      }
+    }
+    if !found {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn label_number(sample : Sample, name : StringView) -> Double? {
+  match sample.label(name) {
+    None => None
+    Some(value) =>
+      match parse_number(value) {
+        Ok(number) => Some(number)
+        Err(_) => None
+      }
+  }
+}
+
+///|
 fn validate_label_array(
   labels : Array[Label],
   family : String,
@@ -79,6 +130,16 @@ fn validate_label_array(
           "invalid_label_name",
           family,
           "\{location} label '\{label.name}' is not a valid label identifier",
+          sample~,
+        ),
+      )
+    }
+    if label.name.has_prefix("__") {
+      issues.push(
+        ValidationIssue::warning(
+          "reserved_label_name",
+          family,
+          "\{location} label '\{label.name}' uses a reserved '__' prefix",
           sample~,
         ),
       )
@@ -123,6 +184,20 @@ fn validate_exemplar(
     "exemplar",
     issues,
   )
+  let mut exemplar_size = 0
+  for label in exemplar.labels {
+    exemplar_size += label.name.char_length() + label.value.char_length()
+  }
+  if exemplar_size > 128 {
+    issues.push(
+      ValidationIssue::error(
+        "exemplar_label_limit",
+        family.name,
+        "combined exemplar label names and values exceed 128 characters",
+        sample=sample.name,
+      ),
+    )
+  }
   match family.metric_type {
     Counter | Histogram | GaugeHistogram => ()
     _ =>
@@ -134,6 +209,134 @@ fn validate_exemplar(
           sample=sample.name,
         ),
       )
+  }
+}
+
+///|
+fn validate_histogram_order(
+  family : MetricFamily,
+  issues : Array[ValidationIssue],
+) -> Unit {
+  let bucket_name = "\{family.name}_bucket"
+  let count_name = if family.metric_type == GaugeHistogram {
+    "\{family.name}_gcount"
+  } else {
+    "\{family.name}_count"
+  }
+  for index in 0..<family.samples.length() {
+    let bucket = family.samples[index]
+    if bucket.name != bucket_name {
+      continue
+    }
+    let bound = match label_number(bucket, "le") {
+      Some(value) => value
+      None => continue
+    }
+    for other_index in (index + 1)..<family.samples.length() {
+      let other = family.samples[other_index]
+      if other.name != bucket_name ||
+        !same_label_group_ignoring(bucket.labels, other.labels, "le") {
+        continue
+      }
+      let other_bound = match label_number(other, "le") {
+        Some(value) => value
+        None => continue
+      }
+      if bound == other_bound {
+        issues.push(
+          ValidationIssue::error(
+            "duplicate_bucket_bound",
+            family.name,
+            "one histogram label group repeats bucket bound \{format_number(bound)}",
+            sample=bucket.name,
+          ),
+        )
+      } else if (bound < other_bound && bucket.value > other.value) ||
+        (other_bound < bound && other.value > bucket.value) {
+        issues.push(
+          ValidationIssue::error(
+            "nonmonotonic_buckets",
+            family.name,
+            "cumulative histogram buckets decrease as their bounds increase",
+            sample=bucket.name,
+          ),
+        )
+      }
+    }
+    if bound == @double.infinity {
+      let mut matching_count : Sample? = None
+      for candidate in family.samples {
+        if candidate.name == count_name &&
+          same_label_group_ignoring(bucket.labels, candidate.labels, "le") {
+          matching_count = Some(candidate)
+          break
+        }
+      }
+      match matching_count {
+        Some(count) =>
+          if !bucket.value.is_nan() &&
+            !count.value.is_nan() &&
+            bucket.value != count.value {
+            issues.push(
+              ValidationIssue::error(
+                "histogram_count_mismatch",
+                family.name,
+                "positive-infinity bucket must equal the family count",
+                sample=bucket.name,
+              ),
+            )
+          }
+        None => ()
+      }
+    }
+  }
+}
+
+///|
+fn validate_summary_order(
+  family : MetricFamily,
+  issues : Array[ValidationIssue],
+) -> Unit {
+  for index in 0..<family.samples.length() {
+    let quantile = family.samples[index]
+    if quantile.name != family.name {
+      continue
+    }
+    let value = match label_number(quantile, "quantile") {
+      Some(value) => value
+      None => continue
+    }
+    for other_index in (index + 1)..<family.samples.length() {
+      let other = family.samples[other_index]
+      if other.name != family.name ||
+        !same_label_group_ignoring(quantile.labels, other.labels, "quantile") {
+        continue
+      }
+      let other_value = match label_number(other, "quantile") {
+        Some(number) => number
+        None => continue
+      }
+      if value == other_value {
+        issues.push(
+          ValidationIssue::error(
+            "duplicate_quantile",
+            family.name,
+            "one summary label group repeats quantile \{format_number(value)}",
+            sample=quantile.name,
+          ),
+        )
+      } else if (value < other_value && quantile.value > other.value) ||
+        (other_value < value && other.value > quantile.value) {
+        issues.push(
+          ValidationIssue::error(
+            "nonmonotonic_quantiles",
+            family.name,
+            "summary values decrease as quantiles increase",
+            sample=quantile.name,
+          ),
+        )
+      }
+    }
   }
 }
 
@@ -211,12 +414,32 @@ fn validate_family_shape(
         }
         if sample.name == "\{family.name}_count" {
           has_count = true
+          if sample.value < 0.0 {
+            issues.push(
+              ValidationIssue::error(
+                "negative_histogram_count",
+                family.name,
+                "histogram count must not be negative",
+                sample=sample.name,
+              ),
+            )
+          }
         }
         if sample.name == "\{family.name}_gsum" {
           has_gsum = true
         }
         if sample.name == "\{family.name}_gcount" {
           has_gcount = true
+          if sample.value < 0.0 {
+            issues.push(
+              ValidationIssue::error(
+                "negative_gaugehistogram_count",
+                family.name,
+                "gauge-histogram count must not be negative",
+                sample=sample.name,
+              ),
+            )
+          }
         }
       }
       Summary =>
@@ -224,6 +447,16 @@ fn validate_family_shape(
           has_sum = true
         } else if sample.name == "\{family.name}_count" {
           has_count = true
+          if sample.value < 0.0 {
+            issues.push(
+              ValidationIssue::error(
+                "negative_summary_count",
+                family.name,
+                "summary count must not be negative",
+                sample=sample.name,
+              ),
+            )
+          }
         } else if sample.name == family.name {
           match sample.label("quantile") {
             None =>
@@ -356,6 +589,11 @@ fn validate_family_shape(
         )
       }
     Unknown | Gauge | Info | StateSet => ()
+  }
+  match family.metric_type {
+    Histogram | GaugeHistogram => validate_histogram_order(family, issues)
+    Summary => validate_summary_order(family, issues)
+    Unknown | Counter | Gauge | Info | StateSet => ()
   }
 }
 

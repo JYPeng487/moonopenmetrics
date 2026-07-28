@@ -110,9 +110,6 @@ fn ensure_family(families : Array[MetricFamily], name : String) -> Int {
 
 ///|
 fn sample_matches_family(family : MetricFamily, sample_name : String) -> Bool {
-  if family.name == sample_name {
-    return true
-  }
   match family.metric_type {
     Counter =>
       sample_name == "\{family.name}_total" ||
@@ -127,11 +124,12 @@ fn sample_matches_family(family : MetricFamily, sample_name : String) -> Bool {
       sample_name == "\{family.name}_gsum" ||
       sample_name == "\{family.name}_gcount"
     Summary =>
+      sample_name == family.name ||
       sample_name == "\{family.name}_sum" ||
       sample_name == "\{family.name}_count" ||
       sample_name == "\{family.name}_created"
     Info => sample_name == "\{family.name}_info"
-    Unknown | Gauge | StateSet => false
+    Unknown | Gauge | StateSet => sample_name == family.name
   }
 }
 

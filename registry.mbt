@@ -171,10 +171,249 @@ pub fn Registry::set_gauge(
 }
 
 ///|
+/// Set an info series. Info samples always carry the value `1`.
+pub fn Registry::set_info(
+  self : Registry,
+  name : StringView,
+  labels? : Array[Label] = [],
+) -> Result[Unit, String] {
+  let index = match self.require_type(name, Info) {
+    Ok(index) => index
+    Err(error) => return Err(error)
+  }
+  let family = self.families[index]
+  self.families[index] = update_or_insert(
+    family,
+    "\{family.name}_info",
+    labels,
+    1.0,
+    false,
+  )
+  Ok(())
+}
+
+///|
+/// Set one state in a state-set family.
+pub fn Registry::set_state(
+  self : Registry,
+  name : StringView,
+  state : String,
+  enabled : Bool,
+  labels? : Array[Label] = [],
+) -> Result[Unit, String] {
+  if state == "" {
+    return Err("state name must not be empty")
+  }
+  let index = match self.require_type(name, StateSet) {
+    Ok(index) => index
+    Err(error) => return Err(error)
+  }
+  let family = self.families[index]
+  if labels_have_name(labels, family.name) {
+    return Err(
+      "caller labels must not contain the reserved state label '\{family.name}'",
+    )
+  }
+  let state_labels = labels.copy()
+  state_labels.push(Label::new(family.name, state))
+  self.families[index] = update_or_insert(
+    family,
+    family.name,
+    state_labels,
+    if enabled {
+      1.0
+    } else {
+      0.0
+    },
+    false,
+  )
+  Ok(())
+}
+
+///|
+fn clear_summary_group(
+  family : MetricFamily,
+  labels : Array[Label],
+) -> MetricFamily {
+  let samples : Array[Sample] = []
+  for sample in family.samples {
+    let belongs = if sample.name == family.name {
+      same_label_group_ignoring(sample.labels, labels, "quantile")
+    } else if sample.name == "\{family.name}_sum" ||
+      sample.name == "\{family.name}_count" {
+      same_label_set(sample.labels, labels)
+    } else {
+      false
+    }
+    if !belongs {
+      samples.push(sample)
+    }
+  }
+  { ..family, samples, }
+}
+
+///|
+fn labels_with_quantile(
+  labels : Array[Label],
+  quantile : Double,
+) -> Array[Label] {
+  let result = labels.copy()
+  result.push(Label::new("quantile", format_number(quantile)))
+  result
+}
+
+///|
+/// Replace one complete summary label group.
+///
+/// Quantile keys must be strictly increasing from zero to one, and observed
+/// quantile values must be non-decreasing.
+pub fn Registry::set_summary(
+  self : Registry,
+  name : StringView,
+  quantiles : Array[(Double, Double)],
+  sum : Double,
+  count : Double,
+  labels? : Array[Label] = [],
+) -> Result[Unit, String] {
+  if count.is_nan() || count < 0.0 {
+    return Err("summary count must be non-negative")
+  }
+  let mut previous_quantile = -1.0
+  let mut previous_value = -@double.infinity
+  for pair in quantiles {
+    if pair.0.is_nan() || pair.0 < 0.0 || pair.0 > 1.0 {
+      return Err("summary quantiles must be between 0 and 1")
+    }
+    if pair.0 <= previous_quantile {
+      return Err("summary quantiles must be strictly increasing")
+    }
+    if pair.1 < previous_value {
+      return Err("summary values must not decrease across quantiles")
+    }
+    previous_quantile = pair.0
+    previous_value = pair.1
+  }
+  let index = match self.require_type(name, Summary) {
+    Ok(index) => index
+    Err(error) => return Err(error)
+  }
+  let original = self.families[index]
+  let mut family = clear_summary_group(original, labels)
+  for pair in quantiles {
+    family = update_or_insert(
+      family,
+      family.name,
+      labels_with_quantile(labels, pair.0),
+      pair.1,
+      false,
+    )
+  }
+  family = update_or_insert(family, "\{family.name}_sum", labels, sum, false)
+  family = update_or_insert(
+    family,
+    "\{family.name}_count",
+    labels,
+    count,
+    false,
+  )
+  self.families[index] = family
+  Ok(())
+}
+
+///|
 fn labels_with_bound(labels : Array[Label], bound : String) -> Array[Label] {
   let result = labels.copy()
   result.push(Label::new("le", bound))
   result
+}
+
+///|
+fn clear_gaugehistogram_group(
+  family : MetricFamily,
+  labels : Array[Label],
+) -> MetricFamily {
+  let samples : Array[Sample] = []
+  for sample in family.samples {
+    let belongs = if sample.name == "\{family.name}_bucket" {
+      same_label_group_ignoring(sample.labels, labels, "le")
+    } else if sample.name == "\{family.name}_gsum" ||
+      sample.name == "\{family.name}_gcount" {
+      same_label_set(sample.labels, labels)
+    } else {
+      false
+    }
+    if !belongs {
+      samples.push(sample)
+    }
+  }
+  { ..family, samples, }
+}
+
+///|
+/// Replace one complete gauge-histogram label group.
+///
+/// Each tuple contains a finite upper bound and its cumulative bucket count.
+pub fn Registry::set_gauge_histogram(
+  self : Registry,
+  name : StringView,
+  buckets : Array[(Double, Double)],
+  sum : Double,
+  count : Double,
+  labels? : Array[Label] = [],
+) -> Result[Unit, String] {
+  if count.is_nan() || count < 0.0 {
+    return Err("gauge-histogram count must be non-negative")
+  }
+  let mut previous_bound = -@double.infinity
+  let mut previous_count = 0.0
+  for bucket in buckets {
+    if bucket.0.is_nan() || bucket.0 == @double.infinity {
+      return Err("gauge-histogram finite bucket boundaries are required")
+    }
+    if bucket.0 <= previous_bound {
+      return Err("gauge-histogram bounds must be strictly increasing")
+    }
+    if bucket.1.is_nan() || bucket.1 < previous_count {
+      return Err("gauge-histogram cumulative counts must not decrease")
+    }
+    previous_bound = bucket.0
+    previous_count = bucket.1
+  }
+  if previous_count > count {
+    return Err("final finite bucket count must not exceed total count")
+  }
+  let index = match self.require_type(name, GaugeHistogram) {
+    Ok(index) => index
+    Err(error) => return Err(error)
+  }
+  let original = self.families[index]
+  let mut family = clear_gaugehistogram_group(original, labels)
+  for bucket in buckets {
+    family = update_or_insert(
+      family,
+      "\{family.name}_bucket",
+      labels_with_bound(labels, format_number(bucket.0)),
+      bucket.1,
+      false,
+    )
+  }
+  family = update_or_insert(
+    family,
+    "\{family.name}_bucket",
+    labels_with_bound(labels, "+Inf"),
+    count,
+    false,
+  )
+  family = update_or_insert(family, "\{family.name}_gsum", labels, sum, false)
+  family = update_or_insert(
+    family,
+    "\{family.name}_gcount",
+    labels,
+    count,
+    false,
+  )
+  self.families[index] = family
+  Ok(())
 }
 
 ///|
@@ -262,6 +501,33 @@ pub fn Registry::snapshot(self : Registry) -> Document {
     families.push({ ..family, samples: family.samples.copy() })
   }
   { families, has_eof: true }
+}
+
+///|
+/// Remove all samples from a registered family while retaining its metadata.
+pub fn Registry::reset_family(
+  self : Registry,
+  name : StringView,
+) -> Result[Unit, String] {
+  let index = self.family_index(name)
+  if index < 0 {
+    return Err("metric family '\{name}' is not registered")
+  }
+  let family = self.families[index]
+  self.families[index] = { ..family, samples: [] }
+  Ok(())
+}
+
+///|
+/// Remove an entire family and return whether it existed.
+pub fn Registry::remove_family(self : Registry, name : StringView) -> Bool {
+  let index = self.family_index(name)
+  if index < 0 {
+    false
+  } else {
+    self.families.remove(index) |> ignore
+    true
+  }
 }
 
 ///|
