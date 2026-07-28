@@ -1,0 +1,277 @@
+///|
+/// A deterministic in-memory metric registry.
+///
+/// The registry deliberately has no clock, threads, network or process-global
+/// state. Callers supply labels and values, then snapshot or encode the result.
+pub struct Registry {
+  priv families : Array[MetricFamily]
+}
+
+///|
+/// Create an empty registry.
+pub fn Registry::new() -> Registry {
+  { families: [] }
+}
+
+///|
+fn Registry::family_index(self : Registry, name : StringView) -> Int {
+  find_family_index(self.families, name)
+}
+
+///|
+fn Registry::require_type(
+  self : Registry,
+  name : StringView,
+  expected : MetricType,
+) -> Result[Int, String] {
+  let index = self.family_index(name)
+  if index < 0 {
+    return Err("metric family '\{name}' is not registered")
+  }
+  let actual = self.families[index].metric_type
+  if actual != expected {
+    return Err(
+      "metric family '\{name}' has type \{actual.to_keyword()}, expected \{expected.to_keyword()}",
+    )
+  }
+  Ok(index)
+}
+
+///|
+/// Register metadata for a new metric family.
+pub fn Registry::register(
+  self : Registry,
+  name : String,
+  metric_type : MetricType,
+  help? : String,
+  unit? : String,
+) -> Result[Unit, String] {
+  if !is_valid_metric_name(name) {
+    return Err("invalid metric family name '\{name}'")
+  }
+  if metric_type == Unknown {
+    return Err("registry families require a concrete metric type")
+  }
+  if self.family_index(name) >= 0 {
+    return Err("metric family '\{name}' is already registered")
+  }
+  self.families.push(MetricFamily::new(name, metric_type~, help?, unit?))
+  Ok(())
+}
+
+///|
+fn find_series_index(
+  samples : Array[Sample],
+  name : String,
+  labels : Array[Label],
+) -> Int {
+  for index in 0..<samples.length() {
+    let sample = samples[index]
+    if sample.name == name && same_label_set(sample.labels, labels) {
+      return index
+    }
+  }
+  -1
+}
+
+///|
+fn update_or_insert(
+  family : MetricFamily,
+  name : String,
+  labels : Array[Label],
+  value : Double,
+  add : Bool,
+) -> MetricFamily {
+  let samples = family.samples.copy()
+  let index = find_series_index(samples, name, labels)
+  if index < 0 {
+    samples.push(Sample::new(name, value, labels~))
+  } else {
+    let current = samples[index]
+    let next_value = if add { current.value + value } else { value }
+    samples[index] = { ..current, value: next_value }
+  }
+  { ..family, samples, }
+}
+
+///|
+/// Set or replace an arbitrary sample in a registered family.
+///
+/// This lower-level operation is useful for summary and info collectors.
+pub fn Registry::set_sample(
+  self : Registry,
+  family_name : StringView,
+  sample : Sample,
+) -> Result[Unit, String] {
+  let index = self.family_index(family_name)
+  if index < 0 {
+    return Err("metric family '\{family_name}' is not registered")
+  }
+  let family = self.families[index]
+  if !sample_matches_family(family, sample.name) {
+    return Err("sample '\{sample.name}' does not match family '\{family.name}'")
+  }
+  self.families[index] = update_or_insert(
+    family,
+    sample.name,
+    sample.labels,
+    sample.value,
+    false,
+  )
+  Ok(())
+}
+
+///|
+/// Increment a counter series. Negative deltas are rejected.
+pub fn Registry::increment_counter(
+  self : Registry,
+  name : StringView,
+  delta? : Double = 1.0,
+  labels? : Array[Label] = [],
+) -> Result[Unit, String] {
+  if delta.is_nan() || delta < 0.0 {
+    return Err("counter delta must be a non-negative number")
+  }
+  let index = match self.require_type(name, Counter) {
+    Ok(index) => index
+    Err(error) => return Err(error)
+  }
+  let family = self.families[index]
+  self.families[index] = update_or_insert(
+    family,
+    "\{family.name}_total",
+    labels,
+    delta,
+    true,
+  )
+  Ok(())
+}
+
+///|
+/// Set a gauge series to an absolute value.
+pub fn Registry::set_gauge(
+  self : Registry,
+  name : StringView,
+  value : Double,
+  labels? : Array[Label] = [],
+) -> Result[Unit, String] {
+  let index = match self.require_type(name, Gauge) {
+    Ok(index) => index
+    Err(error) => return Err(error)
+  }
+  let family = self.families[index]
+  self.families[index] = update_or_insert(
+    family,
+    family.name,
+    labels,
+    value,
+    false,
+  )
+  Ok(())
+}
+
+///|
+fn labels_with_bound(labels : Array[Label], bound : String) -> Array[Label] {
+  let result = labels.copy()
+  result.push(Label::new("le", bound))
+  result
+}
+
+///|
+fn validate_buckets(buckets : Array[Double]) -> Result[Unit, String] {
+  let mut previous = -@double.infinity
+  for bound in buckets {
+    if bound.is_nan() || bound == @double.infinity {
+      return Err("finite histogram bucket boundaries are required")
+    }
+    if bound <= previous {
+      return Err("histogram bucket boundaries must be strictly increasing")
+    }
+    previous = bound
+  }
+  Ok(())
+}
+
+///|
+/// Observe a value in a histogram series.
+///
+/// `buckets` contains finite upper bounds in strictly increasing order. The
+/// required `+Inf` bucket, `_sum` and `_count` series are maintained
+/// automatically.
+pub fn Registry::observe_histogram(
+  self : Registry,
+  name : StringView,
+  value : Double,
+  buckets : Array[Double],
+  labels? : Array[Label] = [],
+) -> Result[Unit, String] {
+  match validate_buckets(buckets) {
+    Err(error) => return Err(error)
+    Ok(_) => ()
+  }
+  let index = match self.require_type(name, Histogram) {
+    Ok(index) => index
+    Err(error) => return Err(error)
+  }
+  let mut family = self.families[index]
+  for bound in buckets {
+    if value <= bound {
+      family = update_or_insert(
+        family,
+        "\{family.name}_bucket",
+        labels_with_bound(labels, format_number(bound)),
+        1.0,
+        true,
+      )
+    } else {
+      let bound_labels = labels_with_bound(labels, format_number(bound))
+      if find_series_index(
+          family.samples,
+          "\{family.name}_bucket",
+          bound_labels,
+        ) <
+        0 {
+        family = update_or_insert(
+          family,
+          "\{family.name}_bucket",
+          bound_labels,
+          0.0,
+          false,
+        )
+      }
+    }
+  }
+  family = update_or_insert(
+    family,
+    "\{family.name}_bucket",
+    labels_with_bound(labels, "+Inf"),
+    1.0,
+    true,
+  )
+  family = update_or_insert(family, "\{family.name}_sum", labels, value, true)
+  family = update_or_insert(family, "\{family.name}_count", labels, 1.0, true)
+  self.families[index] = family
+  Ok(())
+}
+
+///|
+/// Copy the current registry into an OpenMetrics document.
+pub fn Registry::snapshot(self : Registry) -> Document {
+  let families : Array[MetricFamily] = []
+  for family in self.families {
+    families.push({ ..family, samples: family.samples.copy() })
+  }
+  { families, has_eof: true }
+}
+
+///|
+/// Encode a snapshot of the registry.
+pub fn Registry::to_text(self : Registry) -> String {
+  encode(self.snapshot())
+}
+
+///|
+/// Return the number of registered families.
+pub fn Registry::length(self : Registry) -> Int {
+  self.families.length()
+}
