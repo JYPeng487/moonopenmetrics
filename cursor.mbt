@@ -1,0 +1,75 @@
+///|
+/// Small character cursor shared by the line and label parsers.
+priv struct TextCursor {
+  chars : Array[Char]
+  mut index : Int
+}
+
+///|
+fn TextCursor::new(source : StringView) -> TextCursor {
+  { chars: source.to_array(), index: 0 }
+}
+
+///|
+fn TextCursor::is_end(self : TextCursor) -> Bool {
+  self.index >= self.chars.length()
+}
+
+///|
+fn TextCursor::peek(self : TextCursor) -> Char? {
+  if self.is_end() {
+    None
+  } else {
+    Some(self.chars[self.index])
+  }
+}
+
+///|
+fn TextCursor::next(self : TextCursor) -> Char? {
+  if self.is_end() {
+    None
+  } else {
+    let value = self.chars[self.index]
+    self.index += 1
+    Some(value)
+  }
+}
+
+///|
+fn TextCursor::skip_horizontal_space(self : TextCursor) -> Unit {
+  while !self.is_end() {
+    match self.peek() {
+      Some(' ' | '\t') => self.index += 1
+      _ => return
+    }
+  }
+}
+
+///|
+fn TextCursor::consume(self : TextCursor, expected : Char) -> Bool {
+  match self.peek() {
+    Some(actual) =>
+      if actual == expected {
+        self.index += 1
+        true
+      } else {
+        false
+      }
+    None => false
+  }
+}
+
+///|
+fn TextCursor::read_label_name(self : TextCursor) -> String {
+  let out = StringBuilder()
+  while !self.is_end() {
+    let char = self.chars[self.index]
+    if char.is_ascii_alphabetic() || char.is_ascii_digit() || char == '_' {
+      out.write_char(char)
+      self.index += 1
+    } else {
+      break
+    }
+  }
+  out.to_string()
+}
