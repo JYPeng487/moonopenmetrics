@@ -75,6 +75,7 @@ fn validate_command(input : String) -> Unit {
   println(
     "families=\{document.families.length()} errors=\{report.error_count} warnings=\{report.warning_count}",
   )
+  println(@moonopenmetrics.summarize(document).to_text())
   if report.error_count > 0 {
     abort("OpenMetrics validation failed")
   }
