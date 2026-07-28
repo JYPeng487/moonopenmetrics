@@ -88,6 +88,9 @@ fn unescape_text(
   while i < chars.length() {
     let char = chars[i]
     if char != '\\' {
+      if char == '"' {
+        return Err("unescaped quote in escaped text")
+      }
       out.write_char(char)
       i += 1
       continue

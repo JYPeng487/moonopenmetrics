@@ -82,8 +82,10 @@ pub fn parse_label_set(input : StringView) -> Result[Array[Label], String] {
 }
 
 ///|
-/// Encode labels in their existing order.
-pub fn encode_label_set(labels : Array[Label]) -> String {
+fn encode_label_set_inner(
+  labels : Array[Label],
+  canonical_number_label : StringView,
+) -> String {
   if labels.is_empty() {
     return ""
   }
@@ -94,11 +96,34 @@ pub fn encode_label_set(labels : Array[Label]) -> String {
       out.write_char(',')
     }
     let label = labels[index]
+    let value = if !canonical_number_label.is_empty() &&
+      canonical_number_label.equal_to_string(label.name) {
+      match parse_number(label.value) {
+        Ok(number) => format_number(number)
+        Err(_) => label.value
+      }
+    } else {
+      label.value
+    }
     out.write_string(label.name)
     out.write_string("=\"")
-    out.write_string(escape_label_value(label.value))
+    out.write_string(escape_label_value(value))
     out.write_char('"')
   }
   out.write_char('}')
   out.to_string()
+}
+
+///|
+/// Encode labels in their existing order.
+pub fn encode_label_set(labels : Array[Label]) -> String {
+  encode_label_set_inner(labels, "")
+}
+
+///|
+fn encode_metric_label_set(
+  labels : Array[Label],
+  canonical_number_label : StringView,
+) -> String {
+  encode_label_set_inner(labels, canonical_number_label)
 }

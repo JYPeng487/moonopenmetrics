@@ -283,6 +283,30 @@ test "histogram observation maintains cumulative buckets sum and count" {
 }
 
 ///|
+test "histogram registry keeps one bucket schema per label set" {
+  let registry = @moonopenmetrics.Registry::new()
+  unit_ok(registry.register("latency", @moonopenmetrics.Histogram))
+  unit_ok(
+    registry.observe_histogram("latency", 0.5, [1.0], labels=[
+      @moonopenmetrics.Label::new("route", "/"),
+    ]),
+  )
+  let before = registry.to_text()
+  match
+    registry.observe_histogram("latency", 1.5, [2.0], labels=[
+      @moonopenmetrics.Label::new("route", "/"),
+    ]) {
+    Ok(_) => fail("expected bucket schema mismatch")
+    Err(error) => inspect(error.contains("existing schema"), content="true")
+  }
+  inspect(registry.to_text() == before, content="true")
+  inspect(
+    @moonopenmetrics.validate(registry.snapshot()).error_count,
+    content="0",
+  )
+}
+
+///|
 test "histogram registry rejects unordered or infinite finite buckets" {
   let registry = @moonopenmetrics.Registry::new()
   unit_ok(registry.register("size_bytes", @moonopenmetrics.Histogram))
@@ -293,5 +317,179 @@ test "histogram registry rejects unordered or infinite finite buckets" {
   match registry.observe_histogram("size_bytes", 2.0, [@double.infinity]) {
     Ok(_) => fail("expected infinity bound failure")
     Err(error) => inspect(error.contains("finite"), content="true")
+  }
+  match registry.observe_histogram("size_bytes", 2.0, [-1.0, 1.0]) {
+    Ok(_) => fail("expected negative bound failure")
+    Err(error) => inspect(error.contains("non-negative"), content="true")
+  }
+}
+
+///|
+test "distribution registry setters reject reserved grouping labels" {
+  let registry = @moonopenmetrics.Registry::new()
+  unit_ok(registry.register("latency", @moonopenmetrics.Histogram))
+  unit_ok(registry.register("depth", @moonopenmetrics.GaugeHistogram))
+  unit_ok(registry.register("sizes", @moonopenmetrics.Summary))
+  match
+    registry.observe_histogram("latency", 1.0, [1.0], labels=[
+      @moonopenmetrics.Label::new("le", "caller"),
+    ]) {
+    Ok(_) => fail("expected reserved histogram label failure")
+    Err(error) => inspect(error.contains("reserved 'le'"), content="true")
+  }
+  match
+    registry.set_gauge_histogram("depth", [], 0.0, 0.0, labels=[
+      @moonopenmetrics.Label::new("le", "caller"),
+    ]) {
+    Ok(_) => fail("expected reserved gauge-histogram label failure")
+    Err(error) => inspect(error.contains("reserved 'le'"), content="true")
+  }
+  match
+    registry.set_summary("sizes", [], 0.0, 0.0, labels=[
+      @moonopenmetrics.Label::new("quantile", "caller"),
+    ]) {
+    Ok(_) => fail("expected reserved summary label failure")
+    Err(error) => inspect(error.contains("reserved 'quantile'"), content="true")
+  }
+}
+
+///|
+test "empty programmatic metadata is normalized as absent" {
+  let family = @moonopenmetrics.MetricFamily::new(
+    "mode",
+    metric_type=@moonopenmetrics.StateSet,
+    help="",
+    unit="",
+  )
+  match family.help {
+    Some(_) => fail("empty HELP must be normalized away")
+    None => ()
+  }
+  match family.unit {
+    Some(_) => fail("empty UNIT must be normalized away")
+    None => ()
+  }
+  let document : @moonopenmetrics.Document = {
+    families: [family],
+    has_eof: true,
+  }
+  let report = @moonopenmetrics.validate(document)
+  inspect(has_issue(report, "invalid_unit"), content="false")
+  inspect(has_issue(report, "unit_for_unitless_type"), content="false")
+}
+
+///|
+test "set_sample preserves replacement timestamps and exemplars" {
+  let registry = @moonopenmetrics.Registry::new()
+  unit_ok(registry.register("jobs", @moonopenmetrics.Gauge))
+  unit_ok(
+    registry.set_sample(
+      "jobs",
+      @moonopenmetrics.Sample::new(
+        "jobs",
+        1.0,
+        timestamp=10.5,
+        exemplar=@moonopenmetrics.Exemplar::new(
+          [@moonopenmetrics.Label::new("trace_id", "first")],
+          1.0,
+          timestamp=10.0,
+        ),
+      ),
+    ),
+  )
+  unit_ok(
+    registry.set_sample(
+      "jobs",
+      @moonopenmetrics.Sample::new(
+        "jobs",
+        2.0,
+        timestamp=20.5,
+        exemplar=@moonopenmetrics.Exemplar::new(
+          [@moonopenmetrics.Label::new("trace_id", "second")],
+          2.0,
+          timestamp=20.0,
+        ),
+      ),
+    ),
+  )
+  let family = match registry.snapshot().family("jobs") {
+    Some(family) => family
+    None => fail("registered family disappeared")
+  }
+  inspect(family.samples.length(), content="1")
+  let sample = family.samples[0]
+  inspect(sample.value, content="2")
+  match sample.timestamp {
+    Some(timestamp) => inspect(timestamp, content="20.5")
+    None => fail("replacement timestamp was lost")
+  }
+  match sample.exemplar {
+    Some(exemplar) => {
+      inspect(exemplar.value, content="2")
+      inspect(exemplar.labels[0].value, content="second")
+      match exemplar.timestamp {
+        Some(timestamp) => inspect(timestamp, content="20")
+        None => fail("replacement exemplar timestamp was lost")
+      }
+    }
+    None => fail("replacement exemplar was lost")
+  }
+}
+
+///|
+test "registry rejects observations that would make histogram sums invalid" {
+  let registry = @moonopenmetrics.Registry::new()
+  unit_ok(registry.register("latency", @moonopenmetrics.Histogram))
+  match registry.observe_histogram("latency", -1.0, [1.0]) {
+    Ok(_) => fail("expected negative observation failure")
+    Err(error) => inspect(error.contains("non-negative"), content="true")
+  }
+  match registry.observe_histogram("latency", @double.not_a_number, [1.0]) {
+    Ok(_) => fail("expected NaN observation failure")
+    Err(error) => inspect(error.contains("non-NaN"), content="true")
+  }
+  match registry.snapshot().family("latency") {
+    Some(family) => inspect(family.samples.length(), content="0")
+    None => fail("registered family disappeared")
+  }
+}
+
+///|
+test "summary registry rejects invalid sums counts and empty quantiles" {
+  let registry = @moonopenmetrics.Registry::new()
+  unit_ok(registry.register("latency", @moonopenmetrics.Summary))
+  match registry.set_summary("latency", [], 1.0, 0.5) {
+    Ok(_) => fail("expected fractional count failure")
+    Err(error) => inspect(error.contains("integer"), content="true")
+  }
+  match registry.set_summary("latency", [], -1.0, 1.0) {
+    Ok(_) => fail("expected negative sum failure")
+    Err(error) => inspect(error.contains("non-negative"), content="true")
+  }
+  match registry.set_summary("latency", [(0.5, 1.0)], 0.0, 0.0) {
+    Ok(_) => fail("expected non-NaN empty quantile failure")
+    Err(error) => inspect(error.contains("count is zero"), content="true")
+  }
+  match registry.set_summary("latency", [], @double.not_a_number, 0.0) {
+    Ok(_) => fail("expected NaN sum failure")
+    Err(error) => inspect(error.contains("non-NaN"), content="true")
+  }
+}
+
+///|
+test "gauge-histogram registry rejects invalid sums and counts" {
+  let registry = @moonopenmetrics.Registry::new()
+  unit_ok(registry.register("depth", @moonopenmetrics.GaugeHistogram))
+  match registry.set_gauge_histogram("depth", [], 1.0, 0.5) {
+    Ok(_) => fail("expected fractional total count failure")
+    Err(error) => inspect(error.contains("integer"), content="true")
+  }
+  match registry.set_gauge_histogram("depth", [(1.0, 0.5)], 1.0, 1.0) {
+    Ok(_) => fail("expected fractional bucket count failure")
+    Err(error) => inspect(error.contains("integers"), content="true")
+  }
+  match registry.set_gauge_histogram("depth", [], @double.not_a_number, 0.0) {
+    Ok(_) => fail("expected NaN sum failure")
+    Err(error) => inspect(error.contains("must not be NaN"), content="true")
   }
 }

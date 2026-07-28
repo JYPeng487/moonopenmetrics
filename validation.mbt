@@ -17,16 +17,11 @@ fn is_valid_unit(unit : StringView) -> Bool {
   if unit.is_empty() {
     return false
   }
-  let mut first = true
   for char in unit.iter() {
-    if first {
-      if !char.is_ascii_alphabetic() {
-        return false
-      }
-      first = false
-    } else if !(char.is_ascii_alphabetic() ||
+    if !(char.is_ascii_alphabetic() ||
       char.is_ascii_digit() ||
-      char == '_') {
+      char == '_' ||
+      char == ':') {
       return false
     }
   }
@@ -100,6 +95,28 @@ fn same_label_group_ignoring(
     }
   }
   true
+}
+
+///|
+fn metric_special_label(family : MetricFamily) -> String? {
+  match family.metric_type {
+    Histogram | GaugeHistogram => Some("le")
+    Summary => Some("quantile")
+    StateSet => Some(family.name)
+    Unknown | Counter | Gauge | Info => None
+  }
+}
+
+///|
+fn same_metric_identity(
+  family : MetricFamily,
+  left : Sample,
+  right : Sample,
+) -> Bool {
+  match metric_special_label(family) {
+    Some(label) => same_label_group_ignoring(left.labels, right.labels, label)
+    None => same_label_set(left.labels, right.labels)
+  }
 }
 
 ///|
@@ -225,12 +242,13 @@ fn validate_exemplar(
   if sample.name == "\{family.name}_bucket" {
     match label_number(sample, "le") {
       Some(bound) =>
-        if !bound.is_nan() && exemplar.value > bound {
+        if exemplar.value.is_nan() ||
+          (!bound.is_nan() && exemplar.value > bound) {
           issues.push(
             ValidationIssue::error(
               "exemplar_outside_bucket",
               family.name,
-              "exemplar value exceeds its bucket upper bound",
+              "exemplar value must be non-NaN and within its bucket upper bound",
               sample=sample.name,
             ),
           )
@@ -284,6 +302,16 @@ fn validate_histogram_order(
       let other_bound = match label_number(other, "le") {
         Some(value) => value
         None => continue
+      }
+      if bound > other_bound {
+        issues.push(
+          ValidationIssue::error(
+            "unsorted_buckets",
+            family.name,
+            "histogram buckets must appear in increasing bound order",
+            sample=bucket.name,
+          ),
+        )
       }
       if bound == other_bound {
         issues.push(
@@ -502,12 +530,271 @@ fn validate_summary_order(
 }
 
 ///|
+fn validate_summary_points(
+  family : MetricFamily,
+  issues : Array[ValidationIssue],
+) -> Unit {
+  let count_name = "\{family.name}_count"
+  for count in family.samples {
+    if count.name != count_name || count.value != 0.0 {
+      continue
+    }
+    for quantile in family.samples {
+      if quantile.name == family.name &&
+        same_point_timestamp(count, quantile) &&
+        same_metric_identity(family, count, quantile) &&
+        !quantile.value.is_nan() {
+        issues.push(
+          ValidationIssue::error(
+            "quantile_without_observations",
+            family.name,
+            "summary quantiles must be NaN when the matching count is zero",
+            sample=quantile.name,
+          ),
+        )
+      }
+    }
+  }
+}
+
+///|
+fn validate_counter_points(
+  family : MetricFamily,
+  issues : Array[ValidationIssue],
+) -> Unit {
+  let total_name = "\{family.name}_total"
+  let created_name = "\{family.name}_created"
+  for index in 0..<family.samples.length() {
+    let sample = family.samples[index]
+    if sample.name == created_name {
+      let mut has_total = false
+      for candidate in family.samples {
+        if candidate.name == total_name &&
+          same_label_set(candidate.labels, sample.labels) &&
+          same_point_timestamp(candidate, sample) {
+          has_total = true
+          break
+        }
+      }
+      if !has_total {
+        issues.push(
+          ValidationIssue::error(
+            "missing_counter_total",
+            family.name,
+            "each counter metric point containing created must also contain total",
+            sample=sample.name,
+          ),
+        )
+      }
+    }
+    if sample.name != total_name {
+      continue
+    }
+    guard sample.timestamp is Some(current_time) else { continue }
+    let mut previous_total : Sample? = None
+    let mut previous_time : Double? = None
+    for previous in 0..<index {
+      let candidate = family.samples[previous]
+      if candidate.name != total_name ||
+        !same_label_set(candidate.labels, sample.labels) {
+        continue
+      }
+      match candidate.timestamp {
+        Some(candidate_time) =>
+          match previous_time {
+            None => {
+              previous_time = Some(candidate_time)
+              previous_total = Some(candidate)
+            }
+            Some(latest) =>
+              if candidate_time > latest {
+                previous_time = Some(candidate_time)
+                previous_total = Some(candidate)
+              }
+          }
+        None => ()
+      }
+    }
+    match previous_total {
+      Some(previous) =>
+        if sample.value < previous.value {
+          let mut reset_ok = sample.value == 0.0
+          if reset_ok {
+            reset_ok = false
+            let previous_point_time = match previous.timestamp {
+              Some(value) => value
+              None => current_time
+            }
+            for candidate in family.samples {
+              if candidate.name == created_name &&
+                same_label_set(candidate.labels, sample.labels) &&
+                same_point_timestamp(candidate, sample) &&
+                candidate.value > previous_point_time &&
+                candidate.value <= current_time {
+                reset_ok = true
+                break
+              }
+            }
+          }
+          if !reset_ok {
+            issues.push(
+              ValidationIssue::error(
+                "counter_decrease",
+                family.name,
+                "counter totals must not decrease without a zero reset and a created time within the sampling interval",
+                sample=sample.name,
+              ),
+            )
+          }
+        }
+      None => ()
+    }
+  }
+}
+
+///|
+fn validate_created_values(
+  family : MetricFamily,
+  issues : Array[ValidationIssue],
+) -> Unit {
+  match family.metric_type {
+    Counter | Histogram | Summary => {
+      let created_name = "\{family.name}_created"
+      for sample in family.samples {
+        if sample.name == created_name && !is_finite_number(sample.value) {
+          issues.push(
+            ValidationIssue::error(
+              "invalid_created",
+              family.name,
+              "created values must be finite Unix-second timestamps",
+              sample=sample.name,
+            ),
+          )
+        }
+      }
+    }
+    Unknown | Gauge | GaugeHistogram | Info | StateSet => ()
+  }
+}
+
+///|
+fn validate_metric_sequence(
+  family : MetricFamily,
+  issues : Array[ValidationIssue],
+) -> Unit {
+  for index in 0..<family.samples.length() {
+    let sample = family.samples[index]
+    for previous in 0..<index {
+      let candidate = family.samples[previous]
+      if same_metric_identity(family, candidate, sample) {
+        match (candidate.timestamp, sample.timestamp) {
+          (None, Some(_)) | (Some(_), None) => {
+            issues.push(
+              ValidationIssue::error(
+                "mixed_metric_point_timestamps",
+                family.name,
+                "multiple points for one metric must all have explicit timestamps",
+                sample=sample.name,
+              ),
+            )
+            break
+          }
+          _ => ()
+        }
+      }
+    }
+    if index > 0 {
+      let previous = family.samples[index - 1]
+      if !same_metric_identity(family, previous, sample) {
+        for earlier in 0..<(index - 1) {
+          if same_metric_identity(family, family.samples[earlier], sample) {
+            issues.push(
+              ValidationIssue::error(
+                "interleaved_metrics",
+                family.name,
+                "samples from one metric must remain contiguous",
+                sample=sample.name,
+              ),
+            )
+            break
+          }
+        }
+      } else if !same_point_timestamp(previous, sample) {
+        for earlier in 0..<(index - 1) {
+          if same_metric_identity(family, family.samples[earlier], sample) &&
+            same_point_timestamp(family.samples[earlier], sample) {
+            issues.push(
+              ValidationIssue::error(
+                "interleaved_metric_points",
+                family.name,
+                "samples from one metric point must remain contiguous",
+                sample=sample.name,
+              ),
+            )
+            break
+          }
+        }
+      }
+    }
+    match sample.timestamp {
+      Some(current_time) =>
+        for previous in 0..<index {
+          let candidate = family.samples[previous]
+          if !same_metric_identity(family, candidate, sample) {
+            continue
+          }
+          match candidate.timestamp {
+            Some(previous_time) =>
+              if current_time < previous_time {
+                issues.push(
+                  ValidationIssue::error(
+                    "nonmonotonic_metric_points",
+                    family.name,
+                    "metric points require monotonically increasing timestamps",
+                    sample=sample.name,
+                  ),
+                )
+                break
+              }
+            None => ()
+          }
+        }
+      None => ()
+    }
+  }
+}
+
+///|
 fn validate_family_shape(
   family : MetricFamily,
   issues : Array[ValidationIssue],
 ) -> Unit {
   let mut has_counter_total = false
   for sample in family.samples {
+    if (family.metric_type == Histogram || family.metric_type == GaugeHistogram) &&
+      sample.name != "\{family.name}_bucket" &&
+      labels_have_name(sample.labels, "le") {
+      issues.push(
+        ValidationIssue::error(
+          "reserved_component_label",
+          family.name,
+          "histogram metric labels must not contain the reserved 'le' label",
+          sample=sample.name,
+        ),
+      )
+    }
+    if family.metric_type == Summary &&
+      sample.name != family.name &&
+      labels_have_name(sample.labels, "quantile") {
+      issues.push(
+        ValidationIssue::error(
+          "reserved_component_label",
+          family.name,
+          "summary metric labels must not contain the reserved 'quantile' label",
+          sample=sample.name,
+        ),
+      )
+    }
     match family.metric_type {
       Counter =>
         if sample.name == "\{family.name}_total" {
@@ -743,9 +1030,15 @@ fn validate_family_shape(
       validate_histogram_components(family, issues)
       validate_histogram_order(family, issues)
     }
-    Summary => validate_summary_order(family, issues)
-    Unknown | Counter | Gauge | Info | StateSet => ()
+    Summary => {
+      validate_summary_order(family, issues)
+      validate_summary_points(family, issues)
+    }
+    Counter => validate_counter_points(family, issues)
+    Unknown | Gauge | Info | StateSet => ()
   }
+  validate_created_values(family, issues)
+  validate_metric_sequence(family, issues)
 }
 
 ///|
@@ -771,7 +1064,7 @@ fn validate_family(
       ),
     )
   }
-  if family.help is None {
+  if family.help is None || family.help == Some("") {
     issues.push(
       ValidationIssue::warning(
         "missing_help",
@@ -790,36 +1083,37 @@ fn validate_family(
     )
   }
   match family.unit {
-    Some(unit) => {
-      if !is_valid_unit(unit) {
-        issues.push(
-          ValidationIssue::error(
-            "invalid_unit",
-            family.name,
-            "unit '\{unit}' is not a valid unit identifier",
-          ),
-        )
-      } else if !family.name.has_suffix("_\{unit}") {
-        issues.push(
-          ValidationIssue::warning(
-            "unit_suffix",
-            family.name,
-            "family name should end with '_\{unit}'",
-          ),
-        )
-      }
-      match family.metric_type {
-        Info | StateSet =>
+    Some(unit) =>
+      if !unit.is_empty() {
+        if !is_valid_unit(unit) {
           issues.push(
             ValidationIssue::error(
-              "unit_for_unitless_type",
+              "invalid_unit",
               family.name,
-              "info and stateset families must not declare a unit",
+              "unit '\{unit}' is not a valid unit identifier",
             ),
           )
-        _ => ()
+        } else if !family.name.has_suffix("_\{unit}") {
+          issues.push(
+            ValidationIssue::error(
+              "unit_suffix",
+              family.name,
+              "family name must end with '_\{unit}'",
+            ),
+          )
+        }
+        match family.metric_type {
+          Info | StateSet =>
+            issues.push(
+              ValidationIssue::error(
+                "unit_for_unitless_type",
+                family.name,
+                "info and stateset families must not declare a unit",
+              ),
+            )
+          _ => ()
+        }
       }
-    }
     None => ()
   }
   for index in 0..<family.samples.length() {
@@ -934,6 +1228,46 @@ fn validate_family(
 }
 
 ///|
+fn family_wire_names(family : MetricFamily) -> Array[String] {
+  match family.metric_type {
+    Counter => ["\{family.name}_total", "\{family.name}_created"]
+    Histogram =>
+      [
+        "\{family.name}_bucket",
+        "\{family.name}_sum",
+        "\{family.name}_count",
+        "\{family.name}_created",
+      ]
+    GaugeHistogram =>
+      ["\{family.name}_bucket", "\{family.name}_gsum", "\{family.name}_gcount"]
+    Summary =>
+      [
+        family.name,
+        "\{family.name}_sum",
+        "\{family.name}_count",
+        "\{family.name}_created",
+      ]
+    Info => ["\{family.name}_info"]
+    Unknown | Gauge | StateSet => [family.name]
+  }
+}
+
+///|
+fn families_have_wire_collision(
+  left : MetricFamily,
+  right : MetricFamily,
+) -> Bool {
+  for left_name in family_wire_names(left) {
+    for right_name in family_wire_names(right) {
+      if left_name == right_name {
+        return true
+      }
+    }
+  }
+  false
+}
+
+///|
 /// Validate document-level and metric-family semantics.
 pub fn validate(document : Document) -> ValidationReport {
   let issues : Array[ValidationIssue] = []
@@ -953,6 +1287,17 @@ pub fn validate(document : Document) -> ValidationReport {
             "duplicate_family",
             family.name,
             "metric family name appears more than once",
+          ),
+        )
+      } else if families_have_wire_collision(
+          document.families[previous],
+          family,
+        ) {
+        issues.push(
+          ValidationIssue::error(
+            "family_name_collision",
+            family.name,
+            "metric family suffixes collide with another family's wire sample names",
           ),
         )
       }

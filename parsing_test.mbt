@@ -272,3 +272,105 @@ test "duplicate metadata and content after EOF are syntax failures" {
     Err(error) => inspect(error.line, content="2")
   }
 }
+
+///|
+test "duplicate unknown TYPE and interleaved families are rejected" {
+  let duplicate_unknown =
+    #|# TYPE mystery unknown
+    #|# TYPE mystery unknown
+    #|# EOF
+    #|
+  match @moonopenmetrics.parse(duplicate_unknown) {
+    Ok(_) => fail("duplicate TYPE unknown must fail")
+    Err(error) =>
+      inspect(error.message, content="duplicate TYPE directive for 'mystery'")
+  }
+  let interleaved =
+    #|# TYPE first gauge
+    #|# HELP first first family
+    #|first 1
+    #|# TYPE second gauge
+    #|# HELP second second family
+    #|second 2
+    #|first 3
+    #|# EOF
+    #|
+  match @moonopenmetrics.parse(interleaved) {
+    Ok(_) => fail("interleaved metric families must fail")
+    Err(error) =>
+      inspect(
+        error.message,
+        content="metric family 'first' is interleaved with another family",
+      )
+  }
+}
+
+///|
+test "suffix-shaped family names resolve to the active family" {
+  let input =
+    #|# TYPE foo_total counter
+    #|# HELP foo_total outer counter
+    #|foo_total_total 2
+    #|# TYPE foo counter
+    #|# HELP foo inner counter
+    #|foo_total 1
+    #|# EOF
+    #|
+  match @moonopenmetrics.parse(input) {
+    Err(error) => fail(error.to_string())
+    Ok(document) => {
+      inspect(document.families.length(), content="2")
+      inspect(@moonopenmetrics.validate(document).is_valid(), content="true")
+    }
+  }
+}
+
+///|
+test "HELP preserves leading and trailing spaces and rejects raw quotes" {
+  let valid = "# TYPE note gauge\n# HELP note  padded text \nnote 1\n# EOF\n"
+  match @moonopenmetrics.parse(valid) {
+    Err(error) => fail(error.to_string())
+    Ok(document) =>
+      match document.family("note") {
+        None => fail("missing note family")
+        Some(family) =>
+          match family.help {
+            None => fail("missing HELP")
+            Some(help) => inspect(help, content=" padded text ")
+          }
+      }
+  }
+  let invalid =
+    #|# TYPE note gauge
+    #|# HELP note raw " quote
+    #|note 1
+    #|# EOF
+    #|
+  match @moonopenmetrics.parse(invalid) {
+    Ok(_) => fail("raw HELP quote must be escaped")
+    Err(error) =>
+      inspect(error.message, content="unescaped quote in escaped text")
+  }
+}
+
+///|
+test "empty HELP and UNIT metadata are treated as absent" {
+  let input = "# HELP note \n# UNIT note \n# TYPE note gauge\nnote 1\n# EOF\n"
+  match @moonopenmetrics.parse(input) {
+    Err(error) => fail(error.to_string())
+    Ok(document) =>
+      match document.family("note") {
+        None => fail("missing note family")
+        Some(family) => {
+          match family.help {
+            Some(_) => fail("empty HELP must be absent")
+            None => ()
+          }
+          match family.unit {
+            Some(_) => fail("empty UNIT must be absent")
+            None => ()
+          }
+        }
+      }
+  }
+}

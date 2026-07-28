@@ -133,6 +133,14 @@ pub fn MetricFamily::new(
   help? : String,
   unit? : String,
 ) -> MetricFamily {
+  let help = match help {
+    Some(value) => if value == "" { None } else { Some(value) }
+    None => None
+  }
+  let unit = match unit {
+    Some(value) => if value == "" { None } else { Some(value) }
+    None => None
+  }
   { name, help, metric_type, unit, samples: [] }
 }
 

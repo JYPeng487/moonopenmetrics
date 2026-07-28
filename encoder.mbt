@@ -20,11 +20,15 @@ fn encode_exemplar(exemplar : Exemplar) -> String {
 }
 
 ///|
-/// Encode one sample line.
-pub fn encode_sample(sample : Sample) -> String {
+fn encode_sample_with_number_label(
+  sample : Sample,
+  canonical_number_label : StringView,
+) -> String {
   let out = StringBuilder()
   out.write_string(sample.name)
-  out.write_string(encode_label_set(sample.labels))
+  out.write_string(
+    encode_metric_label_set(sample.labels, canonical_number_label),
+  )
   out.write_char(' ')
   out.write_string(format_number(sample.value))
   match sample.timestamp {
@@ -42,6 +46,12 @@ pub fn encode_sample(sample : Sample) -> String {
 }
 
 ///|
+/// Encode one sample line without assuming a metric-family type.
+pub fn encode_sample(sample : Sample) -> String {
+  encode_sample_with_number_label(sample, "")
+}
+
+///|
 fn encode_family(family : MetricFamily, out : StringBuilder) -> Unit {
   out.write_string("# TYPE ")
   out.write_string(family.name)
@@ -49,27 +59,36 @@ fn encode_family(family : MetricFamily, out : StringBuilder) -> Unit {
   out.write_string(family.metric_type.to_keyword())
   out.write_char('\n')
   match family.unit {
-    Some(unit) => {
-      out.write_string("# UNIT ")
-      out.write_string(family.name)
-      out.write_char(' ')
-      out.write_string(unit)
-      out.write_char('\n')
-    }
+    Some(unit) =>
+      if !unit.is_empty() {
+        out.write_string("# UNIT ")
+        out.write_string(family.name)
+        out.write_char(' ')
+        out.write_string(unit)
+        out.write_char('\n')
+      }
     None => ()
   }
   match family.help {
-    Some(help) => {
-      out.write_string("# HELP ")
-      out.write_string(family.name)
-      out.write_char(' ')
-      out.write_string(escape_help(help))
-      out.write_char('\n')
-    }
+    Some(help) =>
+      if !help.is_empty() {
+        out.write_string("# HELP ")
+        out.write_string(family.name)
+        out.write_char(' ')
+        out.write_string(escape_help(help))
+        out.write_char('\n')
+      }
     None => ()
   }
+  let canonical_number_label = match family.metric_type {
+    Histogram | GaugeHistogram => "le"
+    Summary => "quantile"
+    Unknown | Counter | Gauge | Info | StateSet => ""
+  }
   for sample in family.samples {
-    out.write_string(encode_sample(sample))
+    out.write_string(
+      encode_sample_with_number_label(sample, canonical_number_label),
+    )
     out.write_char('\n')
   }
 }

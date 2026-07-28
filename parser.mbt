@@ -19,19 +19,29 @@ fn directive_error(
 fn parse_directive_head(
   payload : StringView,
   line : Int,
+  preserve_value_prefix? : Bool = false,
+  allow_empty? : Bool = false,
 ) -> Result[(String, String), ParseError] {
   let cursor = TextCursor::new(payload)
   let name = cursor.read_metric_name()
   if !is_valid_metric_name(name) {
     return Err(ParseError::new(line, 1, "invalid directive metric name"))
   }
-  if !cursor.take_horizontal_space() {
+  let has_separator = if preserve_value_prefix {
+    match cursor.next() {
+      Some(' ' | '\t') => true
+      _ => false
+    }
+  } else {
+    cursor.take_horizontal_space()
+  }
+  if !has_separator {
     return Err(
       ParseError::new(line, 1, "directive is missing its value after '\{name}'"),
     )
   }
   let value = cursor.remaining()
-  if value == "" {
+  if value == "" && !allow_empty {
     return Err(ParseError::new(line, 1, "directive value must not be empty"))
   }
   Ok((name, value))
@@ -42,15 +52,24 @@ fn parse_directive(
   line_text : StringView,
   line : Int,
 ) -> Result[ParsedDirective, ParseError] {
-  let text = line_text.trim()
+  let text = line_text.trim_start()
   if text == "# EOF" {
     return Ok(EofDirective)
   }
   if text.has_prefix("# HELP ") {
     let payload = text.sub(start=7)
-    let (name, encoded) = match parse_directive_head(payload, line) {
+    let (name, encoded) = match
+      parse_directive_head(
+        payload,
+        line,
+        preserve_value_prefix=true,
+        allow_empty=true,
+      ) {
       Ok(pair) => pair
       Err(error) => return Err(error)
+    }
+    if encoded == "" {
+      return Ok(IgnoredComment)
     }
     let help = match unescape_help(encoded) {
       Ok(value) => value
@@ -75,9 +94,13 @@ fn parse_directive(
   }
   if text.has_prefix("# UNIT ") {
     let payload = text.sub(start=7)
-    let (name, unit) = match parse_directive_head(payload, line) {
+    let (name, unit) = match
+      parse_directive_head(payload, line, allow_empty=true) {
       Ok(pair) => pair
       Err(error) => return Err(error)
+    }
+    if unit == "" {
+      return Ok(IgnoredComment)
     }
     if unit.contains(" ") || unit.contains("\t") {
       return directive_error(line, "UNIT directive has extra fields")
@@ -85,6 +108,43 @@ fn parse_directive(
     return Ok(UnitDirective(name, unit))
   }
   Ok(IgnoredComment)
+}
+
+///|
+fn string_array_contains(values : Array[String], value : StringView) -> Bool {
+  for item in values {
+    if value.equal_to_string(item) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn enter_family_sequence(
+  active : String?,
+  closed : Array[String],
+  name : String,
+  line : Int,
+) -> Result[String, ParseError] {
+  match active {
+    None => Ok(name)
+    Some(current) =>
+      if current == name {
+        Ok(current)
+      } else if string_array_contains(closed, name) {
+        Err(
+          ParseError::new(
+            line,
+            1,
+            "metric family '\{name}' is interleaved with another family",
+          ),
+        )
+      } else {
+        closed.push(current)
+        Ok(name)
+      }
+  }
 }
 
 ///|
@@ -134,9 +194,22 @@ fn sample_matches_family(family : MetricFamily, sample_name : String) -> Bool {
 }
 
 ///|
-fn find_sample_family(families : Array[MetricFamily], sample : Sample) -> Int {
+fn find_sample_family(
+  families : Array[MetricFamily],
+  sample : Sample,
+  active_family : String?,
+) -> Int {
+  match active_family {
+    Some(name) => {
+      let active = find_family_index(families, name)
+      if active >= 0 && sample_matches_family(families[active], sample.name) {
+        return active
+      }
+    }
+    None => ()
+  }
   let exact = find_family_index(families, sample.name)
-  if exact >= 0 {
+  if exact >= 0 && sample_matches_family(families[exact], sample.name) {
     return exact
   }
   for index in 0..<families.length() {
@@ -173,6 +246,9 @@ fn reject_late_metadata(
 /// inspect partially written scrape output.
 pub fn parse(input : StringView) -> Result[Document, ParseError] {
   let families : Array[MetricFamily] = []
+  let closed_families : Array[String] = []
+  let seen_type_names : Array[String] = []
+  let mut active_family : String? = None
   let mut line_number = 0
   let mut has_eof = false
   for raw_line in input.split("\n") {
@@ -197,6 +273,15 @@ pub fn parse(input : StringView) -> Result[Document, ParseError] {
         IgnoredComment => ()
         EofDirective => has_eof = true
         HelpDirective(name, help) => {
+          active_family = Some(
+            match
+              enter_family_sequence(
+                active_family, closed_families, name, line_number,
+              ) {
+              Ok(value) => value
+              Err(error) => return Err(error)
+            },
+          )
           let index = ensure_family(families, name)
           let family = families[index]
           match reject_late_metadata(family, line_number) {
@@ -215,13 +300,22 @@ pub fn parse(input : StringView) -> Result[Document, ParseError] {
           families[index] = { ..family, help: Some(help) }
         }
         TypeDirective(name, metric_type) => {
+          active_family = Some(
+            match
+              enter_family_sequence(
+                active_family, closed_families, name, line_number,
+              ) {
+              Ok(value) => value
+              Err(error) => return Err(error)
+            },
+          )
           let index = ensure_family(families, name)
           let family = families[index]
           match reject_late_metadata(family, line_number) {
             Err(error) => return Err(error)
             Ok(_) => ()
           }
-          if family.metric_type != Unknown {
+          if string_array_contains(seen_type_names, name) {
             return Err(
               ParseError::new(
                 line_number,
@@ -230,9 +324,19 @@ pub fn parse(input : StringView) -> Result[Document, ParseError] {
               ),
             )
           }
+          seen_type_names.push(name)
           families[index] = { ..family, metric_type, }
         }
         UnitDirective(name, unit) => {
+          active_family = Some(
+            match
+              enter_family_sequence(
+                active_family, closed_families, name, line_number,
+              ) {
+              Ok(value) => value
+              Err(error) => return Err(error)
+            },
+          )
           let index = ensure_family(families, name)
           let family = families[index]
           match reject_late_metadata(family, line_number) {
@@ -256,13 +360,25 @@ pub fn parse(input : StringView) -> Result[Document, ParseError] {
         Ok(value) => value
         Err(error) => return Err(error)
       }
-      let found = find_sample_family(families, sample)
+      let found = find_sample_family(families, sample, active_family)
       let index = if found >= 0 {
         found
       } else {
         ensure_family(families, sample.name)
       }
       let family = families[index]
+      active_family = Some(
+        match
+          enter_family_sequence(
+            active_family,
+            closed_families,
+            family.name,
+            line_number,
+          ) {
+          Ok(value) => value
+          Err(error) => return Err(error)
+        },
+      )
       families[index] = family.add_sample(sample)
     }
   }

@@ -321,6 +321,367 @@ test "histogram exemplar values stay within their bucket" {
 }
 
 ///|
+test "counter points reject decreases and incomplete created values" {
+  let decreasing = parse_ok(
+    (
+      #|# TYPE requests counter
+      #|# HELP requests request count
+      #|requests_total 5 1
+      #|requests_total 4 2
+      #|# EOF
+      #|
+    ),
+  )
+  inspect(
+    has_issue(@moonopenmetrics.validate(decreasing), "counter_decrease"),
+    content="true",
+  )
+  let created_only = parse_ok(
+    (
+      #|# TYPE requests counter
+      #|# HELP requests request count
+      #|requests_total 5 1
+      #|requests_created 2 2
+      #|# EOF
+      #|
+    ),
+  )
+  inspect(
+    has_issue(@moonopenmetrics.validate(created_only), "missing_counter_total"),
+    content="true",
+  )
+  let invalid_created = parse_ok(
+    (
+      #|# TYPE requests counter
+      #|# HELP requests request count
+      #|requests_total 5
+      #|requests_created NaN
+      #|# EOF
+      #|
+    ),
+  )
+  inspect(
+    has_issue(@moonopenmetrics.validate(invalid_created), "invalid_created"),
+    content="true",
+  )
+}
+
+///|
+test "histogram and summary created values must be finite timestamps" {
+  let histogram = parse_ok(
+    (
+      #|# TYPE latency_seconds histogram
+      #|# UNIT latency_seconds seconds
+      #|# HELP latency_seconds observed latency
+      #|latency_seconds_bucket{le="+Inf"} 0
+      #|latency_seconds_created +Inf
+      #|# EOF
+      #|
+    ),
+  )
+  inspect(
+    has_issue(@moonopenmetrics.validate(histogram), "invalid_created"),
+    content="true",
+  )
+  let summary = parse_ok(
+    (
+      #|# TYPE payload_bytes summary
+      #|# UNIT payload_bytes bytes
+      #|# HELP payload_bytes observed payload size
+      #|payload_bytes_created -Inf
+      #|# EOF
+      #|
+    ),
+  )
+  inspect(
+    has_issue(@moonopenmetrics.validate(summary), "invalid_created"),
+    content="true",
+  )
+}
+
+///|
+test "counter reset accepts a created time inside the sampling interval" {
+  let document = parse_ok(
+    (
+      #|# TYPE requests counter
+      #|# HELP requests request count
+      #|requests_total 5 10
+      #|requests_created 0 10
+      #|requests_total 0 20
+      #|requests_created 15 20
+      #|# EOF
+      #|
+    ),
+  )
+  inspect(@moonopenmetrics.validate(document).is_valid(), content="true")
+  let stale_created = parse_ok(
+    (
+      #|# TYPE requests counter
+      #|# HELP requests request count
+      #|requests_total 5 10
+      #|requests_total 0 20
+      #|requests_created 5 20
+      #|# EOF
+      #|
+    ),
+  )
+  inspect(
+    has_issue(@moonopenmetrics.validate(stale_created), "counter_decrease"),
+    content="true",
+  )
+}
+
+///|
+test "histogram bucket text order is validated" {
+  let document = parse_ok(
+    (
+      #|# TYPE latency_seconds histogram
+      #|# UNIT latency_seconds seconds
+      #|# HELP latency_seconds observed latency
+      #|latency_seconds_bucket{le="1"} 2
+      #|latency_seconds_bucket{le="0.5"} 1
+      #|latency_seconds_bucket{le="+Inf"} 2
+      #|# EOF
+      #|
+    ),
+  )
+  inspect(
+    has_issue(@moonopenmetrics.validate(document), "unsorted_buckets"),
+    content="true",
+  )
+}
+
+///|
+test "distribution points enforce timestamps labels and empty quantiles" {
+  let timestamped_summary = parse_ok(
+    (
+      #|# TYPE latency_seconds summary
+      #|# UNIT latency_seconds seconds
+      #|# HELP latency_seconds observed latency
+      #|latency_seconds{quantile="0.5"} 0.2 2
+      #|latency_seconds{quantile="0.9"} 0.8 1
+      #|# EOF
+      #|
+    ),
+  )
+  inspect(
+    has_issue(
+      @moonopenmetrics.validate(timestamped_summary),
+      "nonmonotonic_metric_points",
+    ),
+    content="true",
+  )
+  let empty_summary = parse_ok(
+    (
+      #|# TYPE latency_seconds summary
+      #|# UNIT latency_seconds seconds
+      #|# HELP latency_seconds observed latency
+      #|latency_seconds{quantile="0.5"} 0
+      #|latency_seconds_count 0
+      #|# EOF
+      #|
+    ),
+  )
+  inspect(
+    has_issue(
+      @moonopenmetrics.validate(empty_summary),
+      "quantile_without_observations",
+    ),
+    content="true",
+  )
+  let reserved_labels = parse_ok(
+    (
+      #|# TYPE payload_bytes histogram
+      #|# UNIT payload_bytes bytes
+      #|# HELP payload_bytes payload sizes
+      #|payload_bytes_bucket{le="+Inf"} 1
+      #|payload_bytes_sum{le="1"} 1
+      #|payload_bytes_count{le="1"} 1
+      #|# EOF
+      #|
+    ),
+  )
+  inspect(
+    has_issue(
+      @moonopenmetrics.validate(reserved_labels),
+      "reserved_component_label",
+    ),
+    content="true",
+  )
+  let reserved_summary = parse_ok(
+    (
+      #|# TYPE latency_seconds summary
+      #|# UNIT latency_seconds seconds
+      #|# HELP latency_seconds observed latency
+      #|latency_seconds_sum{quantile="0.5"} 1
+      #|latency_seconds_count{quantile="0.5"} 1
+      #|# EOF
+      #|
+    ),
+  )
+  inspect(
+    has_issue(
+      @moonopenmetrics.validate(reserved_summary),
+      "reserved_component_label",
+    ),
+    content="true",
+  )
+}
+
+///|
+test "bucket exemplars reject NaN and family-specific Infinity normalizes" {
+  let document = parse_ok(
+    (
+      #|# TYPE latency_seconds histogram
+      #|# UNIT latency_seconds seconds
+      #|# HELP latency_seconds observed latency
+      #|latency_seconds_bucket{le="Infinity"} 1 # {} NaN
+      #|# EOF
+      #|
+    ),
+  )
+  inspect(
+    has_issue(@moonopenmetrics.validate(document), "exemplar_outside_bucket"),
+    content="true",
+  )
+  inspect(
+    @moonopenmetrics.encode(document).contains("le=\"+Inf\""),
+    content="true",
+  )
+  let gauge = parse_ok(
+    (
+      #|# TYPE threshold gauge
+      #|# HELP threshold opaque label
+      #|threshold{le="Infinity"} 1
+      #|# EOF
+      #|
+    ),
+  )
+  inspect(
+    @moonopenmetrics.encode(gauge).contains("le=\"Infinity\""),
+    content="true",
+  )
+}
+
+///|
+test "unit suffixes and family wire-name collisions are errors" {
+  let bad_unit = parse_ok(
+    (
+      #|# TYPE jobs gauge
+      #|# UNIT jobs seconds
+      #|# HELP jobs active jobs
+      #|jobs 1
+      #|# EOF
+      #|
+    ),
+  )
+  inspect(
+    has_issue(@moonopenmetrics.validate(bad_unit), "unit_suffix"),
+    content="true",
+  )
+  let numeric_unit = parse_ok(
+    (
+      #|# TYPE metric_123 gauge
+      #|# UNIT metric_123 123
+      #|# HELP metric_123 numeric unit
+      #|metric_123 1
+      #|# EOF
+      #|
+    ),
+  )
+  inspect(@moonopenmetrics.validate(numeric_unit).is_valid(), content="true")
+  let collision = parse_ok(
+    (
+      #|# TYPE foo counter
+      #|# HELP foo counter
+      #|foo_total 1
+      #|# TYPE foo_total gauge
+      #|# HELP foo_total gauge
+      #|foo_total 1
+      #|# EOF
+      #|
+    ),
+  )
+  inspect(
+    has_issue(@moonopenmetrics.validate(collision), "family_name_collision"),
+    content="true",
+  )
+}
+
+///|
+test "metric and metric-point interleaving is diagnosed" {
+  let metrics = parse_ok(
+    (
+      #|# TYPE temperature gauge
+      #|# HELP temperature temperature
+      #|temperature{room="a"} 1
+      #|temperature{room="b"} 2
+      #|temperature{room="a"} 3
+      #|# EOF
+      #|
+    ),
+  )
+  inspect(
+    has_issue(@moonopenmetrics.validate(metrics), "interleaved_metrics"),
+    content="true",
+  )
+  let points = parse_ok(
+    (
+      #|# TYPE temperature gauge
+      #|# HELP temperature temperature
+      #|temperature 1 1
+      #|temperature 2 2
+      #|temperature 3 1
+      #|# EOF
+      #|
+    ),
+  )
+  inspect(
+    has_issue(@moonopenmetrics.validate(points), "interleaved_metric_points"),
+    content="true",
+  )
+}
+
+///|
+test "multi-sample metrics cannot mix missing and explicit timestamps" {
+  let summary = parse_ok(
+    (
+      #|# TYPE latency_seconds summary
+      #|# UNIT latency_seconds seconds
+      #|# HELP latency_seconds observed latency
+      #|latency_seconds_count 1
+      #|latency_seconds_sum 2 123
+      #|# EOF
+      #|
+    ),
+  )
+  inspect(
+    has_issue(
+      @moonopenmetrics.validate(summary),
+      "mixed_metric_point_timestamps",
+    ),
+    content="true",
+  )
+  let states = parse_ok(
+    (
+      #|# TYPE mode stateset
+      #|# HELP mode service mode
+      #|mode{mode="ready"} 1
+      #|mode{mode="draining"} 0 123
+      #|# EOF
+      #|
+    ),
+  )
+  inspect(
+    has_issue(
+      @moonopenmetrics.validate(states),
+      "mixed_metric_point_timestamps",
+    ),
+    content="true",
+  )
+}
+
+///|
 test "registry creates valid info and stateset families" {
   let registry = @moonopenmetrics.Registry::new()
   unit_ok(

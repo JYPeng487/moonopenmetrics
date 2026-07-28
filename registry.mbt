@@ -111,13 +111,14 @@ pub fn Registry::set_sample(
   if !sample_matches_family(family, sample.name) {
     return Err("sample '\{sample.name}' does not match family '\{family.name}'")
   }
-  self.families[index] = update_or_insert(
-    family,
-    sample.name,
-    sample.labels,
-    sample.value,
-    false,
-  )
+  let samples = family.samples.copy()
+  let sample_index = find_series_index(samples, sample.name, sample.labels)
+  if sample_index < 0 {
+    samples.push(sample)
+  } else {
+    samples[sample_index] = sample
+  }
+  self.families[index] = { ..family, samples, }
   Ok(())
 }
 
@@ -275,8 +276,14 @@ pub fn Registry::set_summary(
   count : Double,
   labels? : Array[Label] = [],
 ) -> Result[Unit, String] {
-  if count.is_nan() || count < 0.0 {
-    return Err("summary count must be non-negative")
+  if labels_have_name(labels, "quantile") {
+    return Err("summary labels must not contain the reserved 'quantile' label")
+  }
+  if !is_nonnegative_integer(count) {
+    return Err("summary count must be a non-negative integer")
+  }
+  if sum.is_nan() || sum < 0.0 {
+    return Err("summary sum must be non-NaN and non-negative")
   }
   let mut previous_quantile = -1.0
   let mut previous_value = -@double.infinity
@@ -286,6 +293,12 @@ pub fn Registry::set_summary(
     }
     if pair.0 <= previous_quantile {
       return Err("summary quantiles must be strictly increasing")
+    }
+    if pair.1 < 0.0 {
+      return Err("summary values must not be negative")
+    }
+    if count == 0.0 && !pair.1.is_nan() {
+      return Err("summary values must be NaN when count is zero")
     }
     if pair.1 < previous_value {
       return Err("summary values must not decrease across quantiles")
@@ -361,8 +374,16 @@ pub fn Registry::set_gauge_histogram(
   count : Double,
   labels? : Array[Label] = [],
 ) -> Result[Unit, String] {
-  if count.is_nan() || count < 0.0 {
-    return Err("gauge-histogram count must be non-negative")
+  if labels_have_name(labels, "le") {
+    return Err(
+      "gauge-histogram labels must not contain the reserved 'le' label",
+    )
+  }
+  if !is_nonnegative_integer(count) {
+    return Err("gauge-histogram count must be a non-negative integer")
+  }
+  if sum.is_nan() {
+    return Err("gauge-histogram sum must not be NaN")
   }
   let mut previous_bound = -@double.infinity
   let mut previous_count = 0.0
@@ -373,8 +394,10 @@ pub fn Registry::set_gauge_histogram(
     if bucket.0 <= previous_bound {
       return Err("gauge-histogram bounds must be strictly increasing")
     }
-    if bucket.1.is_nan() || bucket.1 < previous_count {
-      return Err("gauge-histogram cumulative counts must not decrease")
+    if !is_nonnegative_integer(bucket.1) || bucket.1 < previous_count {
+      return Err(
+        "gauge-histogram cumulative counts must be non-negative integers and must not decrease",
+      )
     }
     previous_bound = bucket.0
     previous_count = bucket.1
@@ -420,13 +443,56 @@ pub fn Registry::set_gauge_histogram(
 fn validate_buckets(buckets : Array[Double]) -> Result[Unit, String] {
   let mut previous = -@double.infinity
   for bound in buckets {
-    if bound.is_nan() || bound == @double.infinity {
-      return Err("finite histogram bucket boundaries are required")
+    if bound.is_nan() || bound == @double.infinity || bound < 0.0 {
+      return Err(
+        "non-negative finite histogram bucket boundaries are required because the registry exposes a sum",
+      )
     }
     if bound <= previous {
       return Err("histogram bucket boundaries must be strictly increasing")
     }
     previous = bound
+  }
+  Ok(())
+}
+
+///|
+fn validate_existing_histogram_schema(
+  family : MetricFamily,
+  labels : Array[Label],
+  buckets : Array[Double],
+) -> Result[Unit, String] {
+  let bucket_name = "\{family.name}_bucket"
+  let existing : Array[Double] = []
+  let mut saw_bucket = false
+  for sample in family.samples {
+    if sample.name != bucket_name ||
+      !same_label_group_ignoring(sample.labels, labels, "le") {
+      continue
+    }
+    saw_bucket = true
+    match label_number(sample, "le") {
+      Some(bound) => if bound != @double.infinity { existing.push(bound) }
+      None =>
+        return Err(
+          "existing histogram bucket schema contains an invalid boundary",
+        )
+    }
+  }
+  if !saw_bucket {
+    return Ok(())
+  }
+  if existing.length() != buckets.length() {
+    return Err(
+      "histogram bucket boundaries must match the existing schema for this label set",
+    )
+  }
+  for index in 0..<buckets.length() {
+    if existing[index] != buckets[index] {
+      return Err(
+        "histogram bucket boundaries must match the existing schema for this label set",
+      )
+    }
   }
   Ok(())
 }
@@ -444,6 +510,14 @@ pub fn Registry::observe_histogram(
   buckets : Array[Double],
   labels? : Array[Label] = [],
 ) -> Result[Unit, String] {
+  if labels_have_name(labels, "le") {
+    return Err("histogram labels must not contain the reserved 'le' label")
+  }
+  if value.is_nan() || value < 0.0 {
+    return Err(
+      "histogram observations must be non-NaN and non-negative because the registry exposes a sum",
+    )
+  }
   match validate_buckets(buckets) {
     Err(error) => return Err(error)
     Ok(_) => ()
@@ -453,6 +527,10 @@ pub fn Registry::observe_histogram(
     Err(error) => return Err(error)
   }
   let mut family = self.families[index]
+  match validate_existing_histogram_schema(family, labels, buckets) {
+    Err(error) => return Err(error)
+    Ok(_) => ()
+  }
   for bound in buckets {
     if value <= bound {
       family = update_or_insert(
