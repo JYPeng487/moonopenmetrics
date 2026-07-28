@@ -20,6 +20,10 @@ pub fn is_valid_label_name(StringView) -> Bool
 
 pub fn is_valid_metric_name(StringView) -> Bool
 
+pub fn merge(Document, Document, policy? : ConflictPolicy) -> Result[Document, MergeError]
+
+pub fn merge_all(Array[Document], policy? : ConflictPolicy) -> Result[Document, MergeError]
+
 pub fn normalize(StringView) -> Result[String, ParseError]
 
 pub fn parse(StringView) -> Result[Document, ParseError]
@@ -34,6 +38,8 @@ pub fn parse_sample_line(StringView, line? : Int) -> Result[Sample, ParseError]
 
 pub fn parse_timestamp(StringView) -> Result[Int64, String]
 
+pub fn summarize(Document) -> MetricsSummary
+
 pub fn unescape_help(StringView) -> Result[String, String]
 
 pub fn unescape_label_value(StringView) -> Result[String, String]
@@ -43,12 +49,21 @@ pub fn validate(Document) -> ValidationReport
 // Errors
 
 // Types and methods
+pub(all) enum ConflictPolicy {
+  Reject
+  KeepFirst
+  KeepLast
+} derive(Eq)
+
 pub(all) struct Document {
   families : Array[MetricFamily]
   has_eof : Bool
 } derive(Eq)
 pub fn Document::family(Self, StringView) -> MetricFamily?
 pub fn Document::new() -> Self
+pub fn Document::select_families(Self, Array[String]) -> Self
+pub fn Document::select_labels(Self, Array[Label]) -> Self
+pub fn Document::summary(Self) -> MetricsSummary
 pub fn Document::to_text(Self, include_eof? : Bool) -> String
 
 pub(all) struct Exemplar {
@@ -63,6 +78,13 @@ pub(all) struct Label {
   value : String
 } derive(Eq)
 pub fn Label::new(String, String) -> Self
+
+pub(all) struct MergeError {
+  family : String
+  sample : String?
+  message : String
+} derive(Eq)
+pub fn MergeError::to_string(Self) -> String
 
 pub(all) struct MetricFamily {
   name : String
@@ -87,6 +109,22 @@ pub(all) enum MetricType {
 pub fn MetricType::from_keyword(StringView) -> Result[Self, String]
 pub fn MetricType::to_keyword(Self) -> String
 
+pub(all) struct MetricsSummary {
+  family_count : Int
+  sample_count : Int
+  label_count : Int
+  exemplar_count : Int
+  counter_count : Int
+  gauge_count : Int
+  histogram_count : Int
+  gauge_histogram_count : Int
+  summary_count : Int
+  info_count : Int
+  state_set_count : Int
+  unknown_count : Int
+} derive(Eq)
+pub fn MetricsSummary::to_text(Self) -> String
+
 pub(all) struct ParseError {
   line : Int
   column : Int
@@ -103,8 +141,14 @@ pub fn Registry::length(Self) -> Int
 pub fn Registry::new() -> Self
 pub fn Registry::observe_histogram(Self, StringView, Double, Array[Double], labels? : Array[Label]) -> Result[Unit, String]
 pub fn Registry::register(Self, String, MetricType, help? : String, unit? : String) -> Result[Unit, String]
+pub fn Registry::remove_family(Self, StringView) -> Bool
+pub fn Registry::reset_family(Self, StringView) -> Result[Unit, String]
 pub fn Registry::set_gauge(Self, StringView, Double, labels? : Array[Label]) -> Result[Unit, String]
+pub fn Registry::set_gauge_histogram(Self, StringView, Array[(Double, Double)], Double, Double, labels? : Array[Label]) -> Result[Unit, String]
+pub fn Registry::set_info(Self, StringView, labels? : Array[Label]) -> Result[Unit, String]
 pub fn Registry::set_sample(Self, StringView, Sample) -> Result[Unit, String]
+pub fn Registry::set_state(Self, StringView, String, Bool, labels? : Array[Label]) -> Result[Unit, String]
+pub fn Registry::set_summary(Self, StringView, Array[(Double, Double)], Double, Double, labels? : Array[Label]) -> Result[Unit, String]
 pub fn Registry::snapshot(Self) -> Document
 pub fn Registry::to_text(Self) -> String
 
@@ -131,6 +175,7 @@ pub(all) struct ValidationIssue {
   message : String
 } derive(Eq)
 pub fn ValidationIssue::error(String, String, String, sample? : String) -> Self
+pub fn ValidationIssue::to_text(Self) -> String
 pub fn ValidationIssue::warning(String, String, String, sample? : String) -> Self
 
 pub(all) struct ValidationReport {
@@ -139,6 +184,7 @@ pub(all) struct ValidationReport {
   warning_count : Int
 } derive(Eq)
 pub fn ValidationReport::is_valid(Self) -> Bool
+pub fn ValidationReport::to_text(Self) -> String
 
 // Type aliases
 

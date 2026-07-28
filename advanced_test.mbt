@@ -1,0 +1,475 @@
+///|
+test "type-specific suffix validation rejects a bare counter sample" {
+  let document = parse_ok(
+    (
+      #|# HELP requests processed requests
+      #|# TYPE requests counter
+      #|requests 1
+      #|# EOF
+      #|
+    ),
+  )
+  let report = @moonopenmetrics.validate(document)
+  inspect(has_issue(report, "sample_family_mismatch"), content="true")
+  inspect(has_issue(report, "missing_counter_total"), content="true")
+}
+
+///|
+test "histogram buckets must be cumulative" {
+  let document = parse_ok(
+    (
+      #|# HELP latency_seconds request latency
+      #|# TYPE latency_seconds histogram
+      #|latency_seconds_bucket{route="/",le="0.1"} 5
+      #|latency_seconds_bucket{route="/",le="0.5"} 4
+      #|latency_seconds_bucket{route="/",le="+Inf"} 6
+      #|latency_seconds_sum{route="/"} 1
+      #|latency_seconds_count{route="/"} 6
+      #|# EOF
+      #|
+    ),
+  )
+  inspect(
+    has_issue(@moonopenmetrics.validate(document), "nonmonotonic_buckets"),
+    content="true",
+  )
+}
+
+///|
+test "positive infinity bucket must equal histogram count" {
+  let document = parse_ok(
+    (
+      #|# HELP latency_seconds request latency
+      #|# TYPE latency_seconds histogram
+      #|latency_seconds_bucket{le="+Inf"} 5
+      #|latency_seconds_sum 1
+      #|latency_seconds_count 4
+      #|# EOF
+      #|
+    ),
+  )
+  inspect(
+    has_issue(@moonopenmetrics.validate(document), "histogram_count_mismatch"),
+    content="true",
+  )
+}
+
+///|
+test "duplicate and decreasing summary quantiles are diagnosed" {
+  let document = parse_ok(
+    (
+      #|# HELP latency latency summary
+      #|# TYPE latency summary
+      #|latency{quantile="0.5"} 10
+      #|latency{quantile="0.5"} 11
+      #|latency{quantile="0.9"} 8
+      #|latency_sum 20
+      #|latency_count 2
+      #|# EOF
+      #|
+    ),
+  )
+  let report = @moonopenmetrics.validate(document)
+  inspect(has_issue(report, "duplicate_quantile"), content="true")
+  inspect(has_issue(report, "nonmonotonic_quantiles"), content="true")
+}
+
+///|
+test "exemplar label budget is enforced" {
+  let long_value = "x".repeat(129).to_string()
+  let family = @moonopenmetrics.MetricFamily::new(
+    "requests",
+    metric_type=@moonopenmetrics.Counter,
+    help="processed requests",
+  ).add_sample(
+    @moonopenmetrics.Sample::new(
+      "requests_total",
+      1.0,
+      exemplar=@moonopenmetrics.Exemplar::new(
+        [@moonopenmetrics.Label::new("trace_id", long_value)],
+        1.0,
+      ),
+    ),
+  )
+  let document : @moonopenmetrics.Document = {
+    families: [family],
+    has_eof: true,
+  }
+  inspect(
+    has_issue(@moonopenmetrics.validate(document), "exemplar_label_limit"),
+    content="true",
+  )
+}
+
+///|
+test "reserved double-underscore labels are warnings" {
+  let document = parse_ok(
+    (
+      #|# HELP jobs active jobs
+      #|# TYPE jobs gauge
+      #|jobs{__internal="yes"} 1
+      #|# EOF
+      #|
+    ),
+  )
+  let report = @moonopenmetrics.validate(document)
+  inspect(report.error_count, content="0")
+  inspect(has_issue(report, "reserved_label_name"), content="true")
+}
+
+///|
+test "registry creates valid info and stateset families" {
+  let registry = @moonopenmetrics.Registry::new()
+  unit_ok(
+    registry.register("build", @moonopenmetrics.Info, help="build information"),
+  )
+  unit_ok(
+    registry.register(
+      "service_mode",
+      @moonopenmetrics.StateSet,
+      help="service operating mode",
+    ),
+  )
+  unit_ok(
+    registry.set_info("build", labels=[
+      @moonopenmetrics.Label::new("version", "1.2.0"),
+    ]),
+  )
+  unit_ok(registry.set_state("service_mode", "ready", true))
+  unit_ok(registry.set_state("service_mode", "draining", false))
+  let text = registry.to_text()
+  inspect(text.contains("build_info{version=\"1.2.0\"} 1"), content="true")
+  inspect(
+    text.contains("service_mode{service_mode=\"ready\"} 1"),
+    content="true",
+  )
+  inspect(
+    @moonopenmetrics.validate(registry.snapshot()).error_count,
+    content="0",
+  )
+}
+
+///|
+test "state registry protects its family-named label" {
+  let registry = @moonopenmetrics.Registry::new()
+  unit_ok(registry.register("mode", @moonopenmetrics.StateSet))
+  match
+    registry.set_state("mode", "ready", true, labels=[
+      @moonopenmetrics.Label::new("mode", "duplicate"),
+    ]) {
+    Ok(_) => fail("expected reserved label failure")
+    Err(error) =>
+      inspect(error.contains("reserved state label"), content="true")
+  }
+}
+
+///|
+test "registry replaces a complete summary label group" {
+  let registry = @moonopenmetrics.Registry::new()
+  unit_ok(
+    registry.register(
+      "latency",
+      @moonopenmetrics.Summary,
+      help="latency summary",
+    ),
+  )
+  unit_ok(
+    registry.set_summary(
+      "latency",
+      [(0.5, 10.0), (0.9, 20.0), (0.99, 30.0)],
+      100.0,
+      8.0,
+      labels=[@moonopenmetrics.Label::new("route", "/")],
+    ),
+  )
+  unit_ok(
+    registry.set_summary("latency", [(0.5, 11.0), (0.9, 21.0)], 101.0, 9.0, labels=[
+      @moonopenmetrics.Label::new("route", "/"),
+    ]),
+  )
+  let text = registry.to_text()
+  inspect(text.contains("quantile=\"0.99\""), content="false")
+  inspect(text.contains("latency_count{route=\"/\"} 9"), content="true")
+  inspect(
+    @moonopenmetrics.validate(registry.snapshot()).error_count,
+    content="0",
+  )
+}
+
+///|
+test "summary registry rejects invalid quantile tables" {
+  let registry = @moonopenmetrics.Registry::new()
+  unit_ok(registry.register("latency", @moonopenmetrics.Summary))
+  match registry.set_summary("latency", [(0.9, 20.0), (0.5, 10.0)], 30.0, 2.0) {
+    Ok(_) => fail("expected quantile ordering failure")
+    Err(error) => inspect(error.contains("strictly increasing"), content="true")
+  }
+  match registry.set_summary("latency", [(0.5, 20.0), (0.9, 10.0)], 30.0, 2.0) {
+    Ok(_) => fail("expected value ordering failure")
+    Err(error) => inspect(error.contains("must not decrease"), content="true")
+  }
+}
+
+///|
+test "gauge-histogram setter emits a complete valid family" {
+  let registry = @moonopenmetrics.Registry::new()
+  unit_ok(
+    registry.register(
+      "queue_depth",
+      @moonopenmetrics.GaugeHistogram,
+      help="queue depth distribution",
+    ),
+  )
+  unit_ok(
+    registry.set_gauge_histogram(
+      "queue_depth",
+      [(1.0, 2.0), (5.0, 7.0)],
+      18.0,
+      10.0,
+    ),
+  )
+  let text = registry.to_text()
+  inspect(text.contains("queue_depth_bucket{le=\"+Inf\"} 10"), content="true")
+  inspect(text.contains("queue_depth_gsum 18"), content="true")
+  inspect(text.contains("queue_depth_gcount 10"), content="true")
+  inspect(
+    @moonopenmetrics.validate(registry.snapshot()).error_count,
+    content="0",
+  )
+}
+
+///|
+test "gauge-histogram setter rejects decreasing counts" {
+  let registry = @moonopenmetrics.Registry::new()
+  unit_ok(registry.register("depth", @moonopenmetrics.GaugeHistogram))
+  match
+    registry.set_gauge_histogram("depth", [(1.0, 4.0), (5.0, 3.0)], 7.0, 5.0) {
+    Ok(_) => fail("expected cumulative count failure")
+    Err(error) => inspect(error.contains("must not decrease"), content="true")
+  }
+}
+
+///|
+test "registry reset keeps metadata and removal drops the family" {
+  let registry = @moonopenmetrics.Registry::new()
+  unit_ok(registry.register("jobs", @moonopenmetrics.Gauge, help="active jobs"))
+  unit_ok(registry.set_gauge("jobs", 3.0))
+  unit_ok(registry.reset_family("jobs"))
+  match registry.snapshot().family("jobs") {
+    None => fail("reset should retain family")
+    Some(family) => inspect(family.samples.length(), content="0")
+  }
+  inspect(registry.remove_family("jobs"), content="true")
+  inspect(registry.remove_family("jobs"), content="false")
+  inspect(registry.length(), content="0")
+}
+
+///|
+test "merge combines disjoint series in a shared family" {
+  let left = parse_ok(
+    (
+      #|# HELP jobs active jobs
+      #|# TYPE jobs gauge
+      #|jobs{queue="a"} 1
+      #|# EOF
+      #|
+    ),
+  )
+  let right = parse_ok(
+    (
+      #|# HELP jobs active jobs
+      #|# TYPE jobs gauge
+      #|jobs{queue="b"} 2
+      #|# EOF
+      #|
+    ),
+  )
+  match @moonopenmetrics.merge(left, right) {
+    Err(error) => fail(error.to_string())
+    Ok(document) => {
+      match document.family("jobs") {
+        None => fail("missing merged family")
+        Some(family) => inspect(family.samples.length(), content="2")
+      }
+      inspect(@moonopenmetrics.validate(document).error_count, content="0")
+    }
+  }
+}
+
+///|
+test "merge conflict policies reject keep first or keep last" {
+  let left = parse_ok(
+    (
+      #|# HELP jobs active jobs
+      #|# TYPE jobs gauge
+      #|jobs{queue="a"} 1
+      #|# EOF
+      #|
+    ),
+  )
+  let right = parse_ok(
+    (
+      #|# HELP jobs active jobs
+      #|# TYPE jobs gauge
+      #|jobs{queue="a"} 2
+      #|# EOF
+      #|
+    ),
+  )
+  match @moonopenmetrics.merge(left, right) {
+    Ok(_) => fail("expected duplicate series failure")
+    Err(error) =>
+      inspect(error.message.contains("duplicate series"), content="true")
+  }
+  match @moonopenmetrics.merge(left, right, policy=@moonopenmetrics.KeepFirst) {
+    Err(error) => fail(error.to_string())
+    Ok(document) => inspect(document.families[0].samples[0].value, content="1")
+  }
+  match @moonopenmetrics.merge(left, right, policy=@moonopenmetrics.KeepLast) {
+    Err(error) => fail(error.to_string())
+    Ok(document) => inspect(document.families[0].samples[0].value, content="2")
+  }
+}
+
+///|
+test "merge rejects incompatible family metadata" {
+  let gauge = parse_ok(
+    (
+      #|# HELP jobs active jobs
+      #|# TYPE jobs gauge
+      #|jobs 1
+      #|# EOF
+      #|
+    ),
+  )
+  let counter = parse_ok(
+    (
+      #|# HELP jobs active jobs
+      #|# TYPE jobs counter
+      #|jobs_total 1
+      #|# EOF
+      #|
+    ),
+  )
+  match @moonopenmetrics.merge(gauge, counter) {
+    Ok(_) => fail("expected type conflict")
+    Err(error) =>
+      inspect(error.message.contains("conflicting TYPE"), content="true")
+  }
+}
+
+///|
+test "merge propagates missing EOF from any input" {
+  let complete = parse_ok(
+    (
+      #|# HELP a a metric
+      #|# TYPE a gauge
+      #|a 1
+      #|# EOF
+      #|
+    ),
+  )
+  let partial = parse_ok(
+    (
+      #|# HELP b b metric
+      #|# TYPE b gauge
+      #|b 2
+      #|
+    ),
+  )
+  match @moonopenmetrics.merge_all([complete, partial]) {
+    Err(error) => fail(error.to_string())
+    Ok(document) => {
+      inspect(document.has_eof, content="false")
+      inspect(
+        has_issue(@moonopenmetrics.validate(document), "missing_eof"),
+        content="true",
+      )
+    }
+  }
+}
+
+///|
+test "document selection copies named families and matching labels" {
+  let document = parse_ok(
+    (
+      #|# HELP jobs active jobs
+      #|# TYPE jobs gauge
+      #|jobs{queue="a",region="east"} 1
+      #|jobs{queue="b",region="west"} 2
+      #|# HELP load system load
+      #|# TYPE load gauge
+      #|load 0.5
+      #|# EOF
+      #|
+    ),
+  )
+  let named = document.select_families(["jobs"])
+  inspect(named.families.length(), content="1")
+  let east = document.select_labels([
+    @moonopenmetrics.Label::new("region", "east"),
+  ])
+  inspect(east.families.length(), content="1")
+  inspect(east.families[0].samples.length(), content="1")
+  inspect(
+    east.families[0].samples[0].label("queue") == Some("a"),
+    content="true",
+  )
+}
+
+///|
+test "document summary counts samples labels exemplars and types" {
+  let document = parse_ok(
+    (
+      #|# HELP requests processed requests
+      #|# TYPE requests counter
+      #|requests_total{method="GET"} 2 # {trace_id="abc"} 1
+      #|# HELP jobs active jobs
+      #|# TYPE jobs gauge
+      #|jobs{queue="main"} 3
+      #|# EOF
+      #|
+    ),
+  )
+  let summary = @moonopenmetrics.summarize(document)
+  inspect(summary.family_count, content="2")
+  inspect(summary.sample_count, content="2")
+  inspect(summary.label_count, content="3")
+  inspect(summary.exemplar_count, content="1")
+  inspect(summary.counter_count, content="1")
+  inspect(summary.gauge_count, content="1")
+  inspect(
+    summary.to_text(),
+    content="families=2 samples=2 labels=3 exemplars=1 counter=1 gauge=1 histogram=0 gaugehistogram=0 summary=0 info=0 stateset=0 unknown=0",
+  )
+}
+
+///|
+test "validation issues have stable text rendering" {
+  let issue = @moonopenmetrics.ValidationIssue::error(
+    "bad_value",
+    "jobs",
+    "value is invalid",
+    sample="jobs",
+  )
+  inspect(
+    issue.to_text(),
+    content="error [bad_value] family=jobs sample=jobs: value is invalid",
+  )
+  let document = parse_ok(
+    (
+      #|# TYPE jobs gauge
+      #|jobs 1
+      #|
+    ),
+  )
+  let report = @moonopenmetrics.validate(document)
+  inspect(report.to_text().contains("error [missing_eof]"), content="true")
+  inspect(report.to_text().contains("warning [missing_help]"), content="true")
+  inspect(
+    report
+    .to_text()
+    .has_suffix("errors=\{report.error_count} warnings=\{report.warning_count}"),
+    content="true",
+  )
+}

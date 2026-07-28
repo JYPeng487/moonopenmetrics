@@ -21,10 +21,13 @@ therefore be reused from JS, Wasm, Wasm-GC, and native programs.
 - Quoted label escaping and HELP escaping with useful line/column failures
 - Canonical output with stable family, sample, and label order
 - Semantic checks for family suffixes, duplicate series/labels, counter totals,
-  histogram components and infinity buckets, summary quantiles, info/state-set
-  values, exemplar placement, unit naming, and mandatory EOF
-- An in-memory registry with counter increment, gauge set, and cumulative
-  histogram observation
+  cumulative histogram buckets/counts, ordered summary quantiles,
+  info/state-set values, exemplar placement/size, unit naming, and mandatory
+  EOF
+- An in-memory registry with counter, gauge, histogram, gauge-histogram,
+  summary, info, and state-set collectors
+- Snapshot merge policies, family selection, label selection, and structural
+  summary reports
 - A runnable `validate` / `normalize` command demonstration
 - Black-box tests for valid inputs, malformed inputs, edge cases, round trips,
   validation diagnostics, and registry aggregation
@@ -188,11 +191,10 @@ Label values and HELP text are Unicode. The optional quoted UTF-8 identifier
 extension is not implemented in version 0.1.0. The parser is canonicalizing,
 not lossless: unknown comments and original whitespace are not retained.
 
-The validator covers the metric-family invariants listed above. It does not yet
-prove bucket monotonicity independently for every arbitrary multi-label
-histogram parsed from text; the registry does guarantee monotonic cumulative
-buckets for observations it creates. Protobuf exchange, HTTP serving/scraping,
-file I/O, and concurrent mutation are outside this text-format library.
+The validator checks bucket monotonicity and infinity-bucket/count equality
+independently for each non-`le` label group, plus ordered quantiles for each
+summary label group. Protobuf exchange, HTTP serving/scraping, file I/O, and
+concurrent mutation remain outside this text-format library.
 
 See [docs/compatibility.md](docs/compatibility.md) for the detailed support
 matrix and design decisions.
@@ -224,6 +226,8 @@ sample_parser.mbt            sample, timestamp, and exemplar grammar
 parser.mbt / encoder.mbt     complete document conversion
 validation.mbt               cross-line semantic checks
 registry.mbt                 deterministic aggregation
+merge.mbt                    snapshot merge and selection
+report.mbt                   structural and diagnostic reports
 cmd/main                     runnable validator/normalizer
 examples/complete.om         reproducible fixture
 ```

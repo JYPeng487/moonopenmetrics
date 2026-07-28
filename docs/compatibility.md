@@ -28,18 +28,15 @@ checks run after syntactic parsing.
 |---|---|
 | Counter | `_total` presence, suffix association, non-negative total |
 | Gauge | Exact family sample name |
-| Histogram | `_bucket`, `le`, positive-infinity bucket, `_sum`, `_count` |
+| Histogram | `_bucket`, `le`, monotonic counts, positive-infinity/count equality, `_sum`, `_count` |
 | Gauge histogram | `_bucket`, `_gsum`, `_gcount` |
-| Summary | quantile syntax/range, `_sum`, `_count` |
+| Summary | quantile syntax/range/order, non-decreasing observations, `_sum`, `_count` |
 | Info | `_info` suffix and value 1 |
 | State set | family-named state label and 0/1 value |
 
 All families also receive identifier, duplicate label, duplicate series,
-metadata, unit, exemplar-placement, and EOF checks.
-
-Parsed histogram validation does not yet prove monotonic bucket values for each
-independent combination of non-`le` labels. `Registry::observe_histogram`
-maintains that property by construction.
+metadata, unit, exemplar-placement/size, and EOF checks. Histogram and summary
+ordering is evaluated independently for each combination of ordinary labels.
 
 ## Canonicalization
 
@@ -65,7 +62,12 @@ clock, mutex, HTTP endpoint, or background task. It:
 - replaces gauge values;
 - accumulates non-negative counter deltas;
 - accumulates histogram buckets, sum, and count;
+- replaces gauge-histogram, summary, info, and state-set snapshots;
 - produces an owned document snapshot suitable for validation and encoding.
+
+Separate snapshots can be merged with reject, keep-first, or keep-last duplicate
+series policies. Conflicting concrete TYPE, HELP, or UNIT metadata is always an
+error.
 
 Applications that mutate one registry from multiple threads must provide their
 own synchronization.
