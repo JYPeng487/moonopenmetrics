@@ -1,6 +1,6 @@
 # moonopenmetrics
 
-[![CI](https://github.com/pxgt/moonopenmetrics/actions/workflows/ci.yml/badge.svg)](https://github.com/pxgt/moonopenmetrics/actions/workflows/ci.yml)
+[![CI](https://github.com/JYPeng487/moonopenmetrics/actions/workflows/ci.yml/badge.svg)](https://github.com/JYPeng487/moonopenmetrics/actions/workflows/ci.yml)
 
 `moonopenmetrics` is a pure MoonBit implementation of the
 [OpenMetrics 1.0](https://github.com/prometheus/OpenMetrics/blob/main/specification/OpenMetrics.md)
@@ -21,8 +21,10 @@ therefore be reused from JS, Wasm, Wasm-GC, and native programs.
 - Quoted label escaping and HELP escaping with useful line/column failures
 - Canonical output with stable family, sample, and label order
 - Semantic checks for family suffixes, duplicate series/labels, counter totals,
-  cumulative histogram buckets/counts, summary quantiles, timestamp ordering,
-  info/state-set values, exemplar placement/size, unit naming, and mandatory EOF
+  metric/family/point interleaving, cumulative histogram buckets/counts,
+  summary quantiles, created/timestamp ordering, info/state-set values,
+  exemplar placement/size, unit naming, family-name collisions, and mandatory
+  EOF
 - An in-memory registry with counter, gauge, histogram, gauge-histogram,
   summary, info, and state-set collectors
 - Snapshot merge policies, family selection, label selection, and structural
@@ -33,17 +35,15 @@ therefore be reused from JS, Wasm, Wasm-GC, and native programs.
 
 ## Install
 
-After the first public release:
-
 ```bash
-moon add Xpeng/moonopenmetrics
+moon add JYPeng487/moonopenmetrics
 ```
 
 Import the package from `moon.pkg`:
 
 ```text
 import {
-  "Xpeng/moonopenmetrics",
+  "JYPeng487/moonopenmetrics",
 }
 ```
 
@@ -107,9 +107,10 @@ test {
 }
 ```
 
-For histograms, pass finite and strictly increasing upper bounds. The registry
-creates the required positive-infinity bucket and maintains cumulative
-`_bucket`, `_sum`, and `_count` samples:
+For histograms, pass non-negative, finite, and strictly increasing upper
+bounds. Reuse the same bucket schema for later observations with the same label
+set. The registry creates the required positive-infinity bucket and maintains
+cumulative `_bucket`, `_sum`, and `_count` samples:
 
 ```mbt check
 ///|
@@ -152,18 +153,19 @@ moon run cmd/main -- normalize
 moon run cmd/main -- help
 ```
 
-With no text argument they use the bundled demonstration. To validate your own
-text, supply the complete document as the next argument. In PowerShell, for
-example:
+With no text argument they use the bundled demonstration. A short,
+shell-safe document can be supplied as the next argument:
 
-```powershell
-$metrics = Get-Content -Raw examples/complete.om
-moon run cmd/main -- validate $metrics
+```bash
+moon run cmd/main -- validate "# EOF"
 ```
 
-The command aborts on syntax errors or semantic validation errors, so it can be
-used as a small CI gate. The reusable library itself never reads a file or
-terminates a process.
+Some `moon run` and shell combinations reconstruct multiline arguments and can
+strip quotes inside label sets. For full files, read the file in the host
+application and pass its contents directly to `parse`; the library itself never
+reads a file or terminates a process. The command aborts on syntax errors or
+semantic validation errors, so its bundled and shell-safe cases can be used as
+a small CI smoke test.
 
 ## Data model
 
@@ -179,6 +181,30 @@ terminates a process.
 All concrete data fields are readable. Constructors such as `Label::new`,
 `Sample::new`, `MetricFamily::new`, and `Registry::new` support programmatic
 documents as well as parsed text.
+
+## Originality, specification source, and related work
+
+This project is an independently written MoonBit implementation based on the
+public [OpenMetrics 1.0
+specification](https://github.com/prometheus/OpenMetrics/blob/main/specification/OpenMetrics.md).
+The specification repository is licensed under
+[Apache-2.0](https://github.com/prometheus/OpenMetrics/blob/main/LICENSE).
+The reference scope is the text grammar, data model, and semantic requirements;
+this project is not a line-by-line port and contains no copied Prometheus
+implementation code.
+
+The independently implemented scope includes the parser, typed document model,
+semantic validator, normalizer and canonical encoder, merge/select/report
+operations, and the validation/normalization CLI.
+
+The Mooncakes package `mohongquan0630/moon-prometheus`
+([GitHub: LunarMetrics](https://github.com/mohongquan0630/LunarMetrics)) is
+oriented toward registering, collecting, and exporting application metrics.
+`moonopenmetrics` is instead centered on a text-processing toolchain for
+reading, validating, normalizing, and transforming OpenMetrics documents. Its
+in-memory `Registry` is an explicit document-construction helper rather than a
+networked collection service. The projects therefore overlap in standard
+metric concepts and text output, but serve different primary workflows.
 
 ## Compatibility boundary
 
@@ -240,6 +266,5 @@ examples/complete.om         reproducible fixture
 
 ## License
 
-Apache-2.0. This is an independent implementation based on the public
-OpenMetrics specification; it contains no copied Prometheus implementation
-code.
+Apache-2.0. See the originality and specification-source section above for the
+reference scope.

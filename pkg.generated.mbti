@@ -1,5 +1,5 @@
 // Generated using `moon info`, DON'T EDIT IT
-package "Xpeng/moonopenmetrics"
+package "JYPeng487/moonopenmetrics"
 
 // Values
 pub fn encode(Document, include_eof? : Bool) -> String

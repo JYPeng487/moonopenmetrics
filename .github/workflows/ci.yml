@@ -21,6 +21,9 @@ jobs:
       - name: Record toolchain
         run: moon version --all
 
+      - name: Update package index
+        run: moon update
+
       - name: Check formatting
         run: moon fmt --check
 
