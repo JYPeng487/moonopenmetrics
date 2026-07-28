@@ -117,3 +117,12 @@ fn TextCursor::read_token(self : TextCursor) -> String {
   }
   out.to_string()
 }
+
+///|
+fn TextCursor::remaining(self : TextCursor) -> String {
+  let out = StringBuilder()
+  for index in self.index..<self.chars.length() {
+    out.write_char(self.chars[index])
+  }
+  out.to_string()
+}
