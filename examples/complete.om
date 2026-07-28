@@ -1,9 +1,9 @@
-# HELP http_requests processed HTTP requests
 # TYPE http_requests counter
+# HELP http_requests processed HTTP requests
 http_requests_total{method="GET",code="200"} 42 # {trace_id="4bf92f"} 1
-# HELP request_duration_seconds request duration
 # TYPE request_duration_seconds histogram
 # UNIT request_duration_seconds seconds
+# HELP request_duration_seconds request duration
 request_duration_seconds_bucket{le="0.1"} 3
 request_duration_seconds_bucket{le="0.5"} 8
 request_duration_seconds_bucket{le="+Inf"} 10

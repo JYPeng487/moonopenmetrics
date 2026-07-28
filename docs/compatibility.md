@@ -8,18 +8,19 @@ checks run after syntactic parsing.
 
 | Feature | Status | Notes |
 |---|---|---|
-| HELP | Supported | Backslash and newline escapes |
+| HELP | Supported | Backslash, quote, and newline escapes |
 | TYPE | Supported | unknown, counter, gauge, histogram, gaugehistogram, summary, info, stateset |
 | UNIT | Supported | Identifier and family-suffix checks |
 | Sample labels | Supported | Quoted Unicode values; `\\`, `\"`, `\n` |
 | Decimal/scientific values | Supported | Includes signed values |
-| NaN and infinities | Supported | `NaN`, `+Inf`, `-Inf`; `Inf` accepted on input |
-| Integer timestamps | Supported | Stored as `Int64` |
-| Exemplars | Supported | Labels, value, optional timestamp |
+| NaN and infinities | Supported | Case-insensitive `NaN`, `Inf`, and `Infinity` spellings on input; canonical output |
+| Unix-second timestamps | Supported | Finite `Double`, including fractional seconds |
+| Exemplars | Supported | Empty or populated labels, value, optional timestamp |
 | EOF marker | Supported | Missing EOF parses leniently and validates as an error |
 | Unknown comments | Accepted | Ignored rather than retained |
 | CRLF and LF | Supported | Canonical output uses LF |
 | Quoted UTF-8 identifiers | Not yet | ASCII interoperable identifier subset is used |
+| Undefined backslash escapes | Strict subset | Rejected even though the ABNF can ingest them; producers should avoid them |
 | Protobuf format | Out of scope | This module implements text exposition |
 
 ## Metric-family validation
@@ -28,15 +29,18 @@ checks run after syntactic parsing.
 |---|---|
 | Counter | `_total` presence, suffix association, non-negative total |
 | Gauge | Exact family sample name |
-| Histogram | `_bucket`, `le`, monotonic counts, positive-infinity/count equality, `_sum`, `_count` |
-| Gauge histogram | `_bucket`, `_gsum`, `_gcount` |
-| Summary | quantile syntax/range/order, non-decreasing observations, `_sum`, `_count` |
+| Histogram | Required `_bucket`/`+Inf`; non-negative integer and monotonic counts; optional `_sum`/`_count` coupling |
+| Gauge histogram | Required `_bucket`/`+Inf`; non-negative integer counts; optional `_gsum`/`_gcount` coupling |
+| Summary | Optional quantiles, `_sum`, and `_count`; quantile range/value and count checks |
 | Info | `_info` suffix and value 1 |
 | State set | family-named state label and 0/1 value |
 
 All families also receive identifier, duplicate label, duplicate series,
 metadata, unit, exemplar-placement/size, and EOF checks. Histogram and summary
-ordering is evaluated independently for each combination of ordinary labels.
+ordering is evaluated independently for each combination of ordinary labels
+and explicit metric-point timestamp. A family may contain no metrics. A metric
+may contain repeated points only when each occurrence has a strictly increasing
+explicit timestamp.
 
 ## Canonicalization
 
@@ -48,7 +52,7 @@ Encoding preserves:
 - numeric meaning;
 - timestamps and exemplars.
 
-It canonicalizes metadata to HELP, TYPE, UNIT, samples and emits exactly one EOF
+It canonicalizes metadata to TYPE, UNIT, HELP, samples and emits exactly one EOF
 marker. It does not preserve ignored comments, blank lines, whitespace choices,
 or the original numeric spelling.
 

@@ -21,9 +21,8 @@ therefore be reused from JS, Wasm, Wasm-GC, and native programs.
 - Quoted label escaping and HELP escaping with useful line/column failures
 - Canonical output with stable family, sample, and label order
 - Semantic checks for family suffixes, duplicate series/labels, counter totals,
-  cumulative histogram buckets/counts, ordered summary quantiles,
-  info/state-set values, exemplar placement/size, unit naming, and mandatory
-  EOF
+  cumulative histogram buckets/counts, summary quantiles, timestamp ordering,
+  info/state-set values, exemplar placement/size, unit naming, and mandatory EOF
 - An in-memory registry with counter, gauge, histogram, gauge-histogram,
   summary, info, and state-set collectors
 - Snapshot merge policies, family selection, label selection, and structural
@@ -54,8 +53,8 @@ import {
 ///|
 test {
   let input =
-    #|# HELP requests processed requests
     #|# TYPE requests counter
+    #|# HELP requests processed requests
     #|requests_total{method="GET"} 3
     #|# EOF
     #|
@@ -71,9 +70,11 @@ test {
 ```
 
 `parse` is intentionally syntax-oriented: it returns a document without
-`# EOF` and records `has_eof=false`. Call `validate` when strict OpenMetrics
-conformance matters. `normalize` combines parse and canonical encode without
-discarding a syntax error.
+`# EOF` and records `has_eof=false`. Call `validate` before accepting a document
+when semantic diagnostics matter. This is a documented validation profile, not
+a formal conformance certificate; see the compatibility boundary below.
+`normalize` combines parse and canonical encode without discarding a syntax
+error.
 
 ## Record application metrics
 
@@ -170,8 +171,8 @@ terminates a process.
 |---|---|
 | `Document` | Ordered families plus presence of the EOF marker |
 | `MetricFamily` | HELP, TYPE, UNIT, and the family's samples |
-| `Sample` | Name, labels, value, optional timestamp and exemplar |
-| `Exemplar` | Observation labels, value, and optional timestamp |
+| `Sample` | Name, labels, value, optional fractional Unix-second timestamp and exemplar |
+| `Exemplar` | Observation labels, value, and optional fractional Unix-second timestamp |
 | `ValidationReport` | Structured issues plus error/warning counts |
 | `Registry` | Explicit, deterministic in-memory aggregation |
 
@@ -190,11 +191,16 @@ used by Prometheus and OpenMetrics text:
 Label values and HELP text are Unicode. The optional quoted UTF-8 identifier
 extension is not implemented in version 0.1.0. The parser is canonicalizing,
 not lossless: unknown comments and original whitespace are not retained.
+Undefined backslash escapes are rejected instead of being preserved.
 
 The validator checks bucket monotonicity and infinity-bucket/count equality
-independently for each non-`le` label group, plus ordered quantiles for each
-summary label group. Protobuf exchange, HTTP serving/scraping, file I/O, and
-concurrent mutation remain outside this text-format library.
+independently for each non-`le` label group, plus quantile range and value
+consistency for each summary label group. Empty families and exemplar label
+sets are accepted;
+repeated metric points require explicit, strictly increasing timestamps.
+Histogram sum/count and summary components follow their optional OpenMetrics
+rules. Protobuf exchange, HTTP serving/scraping, file I/O, and concurrent
+mutation remain outside this text-format library.
 
 See [docs/compatibility.md](docs/compatibility.md) for the detailed support
 matrix and design decisions.
