@@ -16,6 +16,11 @@ fn TextCursor::is_end(self : TextCursor) -> Bool {
 }
 
 ///|
+fn TextCursor::position(self : TextCursor) -> Int {
+  self.index
+}
+
+///|
 fn TextCursor::peek(self : TextCursor) -> Char? {
   if self.is_end() {
     None
@@ -46,6 +51,13 @@ fn TextCursor::skip_horizontal_space(self : TextCursor) -> Unit {
 }
 
 ///|
+fn TextCursor::take_horizontal_space(self : TextCursor) -> Bool {
+  let before = self.index
+  self.skip_horizontal_space()
+  self.index > before
+}
+
+///|
 fn TextCursor::consume(self : TextCursor, expected : Char) -> Bool {
   match self.peek() {
     Some(actual) =>
@@ -70,6 +82,38 @@ fn TextCursor::read_label_name(self : TextCursor) -> String {
     } else {
       break
     }
+  }
+  out.to_string()
+}
+
+///|
+fn TextCursor::read_metric_name(self : TextCursor) -> String {
+  let out = StringBuilder()
+  while !self.is_end() {
+    let char = self.chars[self.index]
+    if char.is_ascii_alphabetic() ||
+      char.is_ascii_digit() ||
+      char == '_' ||
+      char == ':' {
+      out.write_char(char)
+      self.index += 1
+    } else {
+      break
+    }
+  }
+  out.to_string()
+}
+
+///|
+fn TextCursor::read_token(self : TextCursor) -> String {
+  let out = StringBuilder()
+  while !self.is_end() {
+    let char = self.chars[self.index]
+    if char == ' ' || char == '\t' || char == '#' {
+      break
+    }
+    out.write_char(char)
+    self.index += 1
   }
   out.to_string()
 }
