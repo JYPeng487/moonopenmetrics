@@ -1,0 +1,8 @@
+import {
+  "Xpeng/moonopenmetrics",
+  "moonbitlang/core/env",
+}
+
+options(
+  "is-main": true,
+)
