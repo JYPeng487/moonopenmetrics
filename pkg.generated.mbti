@@ -36,7 +36,7 @@ pub fn parse_number(StringView) -> Result[Double, String]
 
 pub fn parse_sample_line(StringView, line? : Int) -> Result[Sample, ParseError]
 
-pub fn parse_timestamp(StringView) -> Result[Int64, String]
+pub fn parse_timestamp(StringView) -> Result[Double, String]
 
 pub fn summarize(Document) -> MetricsSummary
 
@@ -69,9 +69,9 @@ pub fn Document::to_text(Self, include_eof? : Bool) -> String
 pub(all) struct Exemplar {
   labels : Array[Label]
   value : Double
-  timestamp : Int64?
+  timestamp : Double?
 } derive(Eq)
-pub fn Exemplar::new(Array[Label], Double, timestamp? : Int64) -> Self
+pub fn Exemplar::new(Array[Label], Double, timestamp? : Double) -> Self
 
 pub(all) struct Label {
   name : String
@@ -156,11 +156,11 @@ pub(all) struct Sample {
   name : String
   labels : Array[Label]
   value : Double
-  timestamp : Int64?
+  timestamp : Double?
   exemplar : Exemplar?
 } derive(Eq)
 pub fn Sample::label(Self, StringView) -> String?
-pub fn Sample::new(String, Double, labels? : Array[Label], timestamp? : Int64, exemplar? : Exemplar) -> Self
+pub fn Sample::new(String, Double, labels? : Array[Label], timestamp? : Double, exemplar? : Exemplar) -> Self
 
 pub(all) enum Severity {
   Warning

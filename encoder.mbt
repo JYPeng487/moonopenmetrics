@@ -12,7 +12,7 @@ fn encode_exemplar(exemplar : Exemplar) -> String {
   match exemplar.timestamp {
     Some(timestamp) => {
       out.write_char(' ')
-      out.write_string(timestamp.to_string())
+      out.write_string(format_number(timestamp))
     }
     None => ()
   }
@@ -30,7 +30,7 @@ pub fn encode_sample(sample : Sample) -> String {
   match sample.timestamp {
     Some(timestamp) => {
       out.write_char(' ')
-      out.write_string(timestamp.to_string())
+      out.write_string(format_number(timestamp))
     }
     None => ()
   }
@@ -43,16 +43,6 @@ pub fn encode_sample(sample : Sample) -> String {
 
 ///|
 fn encode_family(family : MetricFamily, out : StringBuilder) -> Unit {
-  match family.help {
-    Some(help) => {
-      out.write_string("# HELP ")
-      out.write_string(family.name)
-      out.write_char(' ')
-      out.write_string(escape_help(help))
-      out.write_char('\n')
-    }
-    None => ()
-  }
   out.write_string("# TYPE ")
   out.write_string(family.name)
   out.write_char(' ')
@@ -68,6 +58,16 @@ fn encode_family(family : MetricFamily, out : StringBuilder) -> Unit {
     }
     None => ()
   }
+  match family.help {
+    Some(help) => {
+      out.write_string("# HELP ")
+      out.write_string(family.name)
+      out.write_char(' ')
+      out.write_string(escape_help(help))
+      out.write_char('\n')
+    }
+    None => ()
+  }
   for sample in family.samples {
     out.write_string(encode_sample(sample))
     out.write_char('\n')
@@ -78,7 +78,7 @@ fn encode_family(family : MetricFamily, out : StringBuilder) -> Unit {
 /// Encode a document in a stable canonical layout.
 ///
 /// Family, sample and label order are preserved. Metadata is reordered as
-/// HELP, TYPE, UNIT, then samples. The output ends with `# EOF` by default.
+/// TYPE, UNIT, HELP, then samples. The output ends with `# EOF` by default.
 pub fn encode(document : Document, include_eof? : Bool = true) -> String {
   let out = StringBuilder()
   for family in document.families {

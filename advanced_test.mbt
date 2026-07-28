@@ -102,7 +102,7 @@ test "exemplar label budget is enforced" {
 }
 
 ///|
-test "reserved double-underscore labels are warnings" {
+test "reserved underscore-prefixed labels are errors" {
   let document = parse_ok(
     (
       #|# HELP jobs active jobs
@@ -113,8 +113,211 @@ test "reserved double-underscore labels are warnings" {
     ),
   )
   let report = @moonopenmetrics.validate(document)
-  inspect(report.error_count, content="0")
+  inspect(report.error_count, content="1")
   inspect(has_issue(report, "reserved_label_name"), content="true")
+}
+
+///|
+test "timestamped metric points may repeat only in increasing order" {
+  let increasing = parse_ok(
+    (
+      #|# TYPE temperature_celsius gauge
+      #|# HELP temperature_celsius observed temperature
+      #|temperature_celsius{room="lab"} 20 1.25
+      #|temperature_celsius{room="lab"} 21 2.5
+      #|# EOF
+      #|
+    ),
+  )
+  let increasing_report = @moonopenmetrics.validate(increasing)
+  inspect(has_issue(increasing_report, "duplicate_series"), content="false")
+  inspect(
+    has_issue(increasing_report, "nonmonotonic_timestamps"),
+    content="false",
+  )
+  let decreasing = parse_ok(
+    (
+      #|# TYPE temperature_celsius gauge
+      #|# HELP temperature_celsius observed temperature
+      #|temperature_celsius{room="lab"} 20 1
+      #|temperature_celsius{room="lab"} 22 3
+      #|temperature_celsius{room="lab"} 21 2
+      #|# EOF
+      #|
+    ),
+  )
+  inspect(
+    has_issue(@moonopenmetrics.validate(decreasing), "nonmonotonic_timestamps"),
+    content="true",
+  )
+}
+
+///|
+test "empty families and optional distribution components are valid" {
+  let empty_gauge = parse_ok(
+    (
+      #|# TYPE waiting gauge
+      #|# HELP waiting an intentionally empty family
+      #|# EOF
+      #|
+    ),
+  )
+  inspect(@moonopenmetrics.validate(empty_gauge).is_valid(), content="true")
+  let empty_histogram = parse_ok(
+    (
+      #|# TYPE waiting_seconds histogram
+      #|# UNIT waiting_seconds seconds
+      #|# HELP waiting_seconds an intentionally empty histogram family
+      #|# EOF
+      #|
+    ),
+  )
+  inspect(@moonopenmetrics.validate(empty_histogram).is_valid(), content="true")
+  let quantile_only = parse_ok(
+    (
+      #|# TYPE latency_seconds summary
+      #|# UNIT latency_seconds seconds
+      #|# HELP latency_seconds latency quantiles
+      #|latency_seconds{quantile="0.5"} 0.2
+      #|latency_seconds{quantile="0.95"} 0.8
+      #|# EOF
+      #|
+    ),
+  )
+  inspect(@moonopenmetrics.validate(quantile_only).is_valid(), content="true")
+  let bucket_only = parse_ok(
+    (
+      #|# TYPE payload_bytes histogram
+      #|# UNIT payload_bytes bytes
+      #|# HELP payload_bytes payload sizes
+      #|payload_bytes_bucket{le="1024"} 2
+      #|payload_bytes_bucket{le="+Inf"} 3
+      #|# EOF
+      #|
+    ),
+  )
+  inspect(@moonopenmetrics.validate(bucket_only).is_valid(), content="true")
+}
+
+///|
+test "histogram components are checked per label group" {
+  let document = parse_ok(
+    (
+      #|# TYPE latency_seconds histogram
+      #|# UNIT latency_seconds seconds
+      #|# HELP latency_seconds observed latency
+      #|latency_seconds_bucket{route="ok",le="+Inf"} 1
+      #|latency_seconds_sum{route="ok"} 0.2
+      #|latency_seconds_count{route="ok"} 1
+      #|latency_seconds_bucket{route="incomplete",le="0.5"} 1
+      #|latency_seconds_sum{route="incomplete"} 0.2
+      #|# EOF
+      #|
+    ),
+  )
+  let report = @moonopenmetrics.validate(document)
+  inspect(has_issue(report, "missing_infinity_bucket"), content="true")
+  inspect(has_issue(report, "incomplete_histogram"), content="true")
+}
+
+///|
+test "histogram exemplars may use an empty label set" {
+  let document = parse_ok(
+    (
+      #|# TYPE latency_seconds histogram
+      #|# UNIT latency_seconds seconds
+      #|# HELP latency_seconds observed latency
+      #|latency_seconds_bucket{le="0.5"} 1 # {} 0.4 10.25
+      #|latency_seconds_bucket{le="+Inf"} 1
+      #|# EOF
+      #|
+    ),
+  )
+  let report = @moonopenmetrics.validate(document)
+  inspect(report.is_valid(), content="true")
+  inspect(has_issue(report, "empty_exemplar_labels"), content="false")
+}
+
+///|
+test "unitless types and reserved family names are rejected" {
+  let unitless = parse_ok(
+    (
+      #|# TYPE build_seconds info
+      #|# UNIT build_seconds seconds
+      #|# HELP build_seconds build metadata
+      #|build_seconds_info{version="1.0"} 1
+      #|# EOF
+      #|
+    ),
+  )
+  inspect(
+    has_issue(@moonopenmetrics.validate(unitless), "unit_for_unitless_type"),
+    content="true",
+  )
+  let reserved = parse_ok(
+    (
+      #|# TYPE _internal gauge
+      #|# HELP _internal reserved family
+      #|_internal 1
+      #|# EOF
+      #|
+    ),
+  )
+  inspect(
+    has_issue(@moonopenmetrics.validate(reserved), "reserved_family_name"),
+    content="true",
+  )
+}
+
+///|
+test "counter and histogram count values obey numeric constraints" {
+  let counter = parse_ok(
+    (
+      #|# TYPE requests counter
+      #|# HELP requests request count
+      #|requests_total NaN
+      #|# EOF
+      #|
+    ),
+  )
+  inspect(
+    has_issue(@moonopenmetrics.validate(counter), "negative_counter"),
+    content="true",
+  )
+  let histogram = parse_ok(
+    (
+      #|# TYPE payload_bytes histogram
+      #|# UNIT payload_bytes bytes
+      #|# HELP payload_bytes payload sizes
+      #|payload_bytes_bucket{le="+Inf"} 1.5
+      #|payload_bytes_sum 4
+      #|payload_bytes_count 1.5
+      #|# EOF
+      #|
+    ),
+  )
+  let report = @moonopenmetrics.validate(histogram)
+  inspect(has_issue(report, "invalid_bucket_count"), content="true")
+  inspect(has_issue(report, "invalid_histogram_count"), content="true")
+}
+
+///|
+test "histogram exemplar values stay within their bucket" {
+  let document = parse_ok(
+    (
+      #|# TYPE latency_seconds histogram
+      #|# UNIT latency_seconds seconds
+      #|# HELP latency_seconds observed latency
+      #|latency_seconds_bucket{le="0.5"} 1 # {trace_id="abc"} 0.75
+      #|latency_seconds_bucket{le="+Inf"} 1
+      #|# EOF
+      #|
+    ),
+  )
+  inspect(
+    has_issue(@moonopenmetrics.validate(document), "exemplar_outside_bucket"),
+    content="true",
+  )
 }
 
 ///|

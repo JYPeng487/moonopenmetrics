@@ -63,13 +63,13 @@ pub fn escape_label_value(value : StringView) -> String {
 }
 
 ///|
-/// Escape HELP text. In HELP directives only backslash and newline require
-/// escaping.
+/// Escape HELP text using the quoted-string escapes from OpenMetrics.
 pub fn escape_help(value : StringView) -> String {
   let out = StringBuilder(size_hint=value.length())
   for char in value.iter() {
     match char {
       '\\' => out.write_string("\\\\")
+      '"' => out.write_string("\\\"")
       '\n' => out.write_string("\\n")
       _ => out.write_char(char)
     }
@@ -121,5 +121,5 @@ pub fn unescape_label_value(value : StringView) -> Result[String, String] {
 ///|
 /// Decode escaped HELP text.
 pub fn unescape_help(value : StringView) -> Result[String, String] {
-  unescape_text(value, false)
+  unescape_text(value, true)
 }

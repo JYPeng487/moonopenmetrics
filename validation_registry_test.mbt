@@ -178,7 +178,7 @@ test "summary info and stateset type rules are checked" {
 }
 
 ///|
-test "exemplars require labels and compatible metric types" {
+test "empty exemplar labels are valid but metric placement is checked" {
   let document = parse_ok(
     (
       #|# HELP temperature current temperature
@@ -189,7 +189,7 @@ test "exemplars require labels and compatible metric types" {
     ),
   )
   let report = @moonopenmetrics.validate(document)
-  inspect(has_issue(report, "empty_exemplar_labels"), content="true")
+  inspect(has_issue(report, "empty_exemplar_labels"), content="false")
   inspect(has_issue(report, "exemplar_metric_type"), content="true")
 }
 

@@ -65,11 +65,11 @@ pub fn Label::new(name : String, value : String) -> Label {
 /// An OpenMetrics exemplar attached to a sample.
 ///
 /// An exemplar contains its own label set, a numeric observation and an
-/// optional millisecond Unix timestamp.
+/// optional Unix timestamp in seconds.
 pub(all) struct Exemplar {
   labels : Array[Label]
   value : Double
-  timestamp : Int64?
+  timestamp : Double?
 } derive(Eq)
 
 ///|
@@ -77,7 +77,7 @@ pub(all) struct Exemplar {
 pub fn Exemplar::new(
   labels : Array[Label],
   value : Double,
-  timestamp? : Int64,
+  timestamp? : Double,
 ) -> Exemplar {
   { labels, value, timestamp }
 }
@@ -88,7 +88,7 @@ pub(all) struct Sample {
   name : String
   labels : Array[Label]
   value : Double
-  timestamp : Int64?
+  timestamp : Double?
   exemplar : Exemplar?
 } derive(Eq)
 
@@ -98,7 +98,7 @@ pub fn Sample::new(
   name : String,
   value : Double,
   labels? : Array[Label] = [],
-  timestamp? : Int64,
+  timestamp? : Double,
   exemplar? : Exemplar,
 ) -> Sample {
   { name, labels, value, timestamp, exemplar }

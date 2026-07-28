@@ -30,15 +30,18 @@ test "label values and HELP text round trip escapes" {
 }
 
 ///|
-test "invalid escape sequences are rejected" {
+test "HELP quotes round trip and invalid escapes are rejected" {
   match @moonopenmetrics.unescape_label_value("\\t") {
     Ok(_) => fail("expected unsupported escape to fail")
     Err(error) => inspect(error, content="unsupported escape sequence \\t")
   }
   match @moonopenmetrics.unescape_help("\\\"") {
-    Ok(_) => fail("expected quote escape in HELP to fail")
-    Err(error) =>
-      inspect(error, content="quote escape is not valid in HELP text")
+    Ok(value) => inspect(value, content="\"")
+    Err(error) => fail(error)
+  }
+  match @moonopenmetrics.unescape_help("\\t") {
+    Ok(_) => fail("expected unsupported HELP escape to fail")
+    Err(error) => inspect(error, content="unsupported escape sequence \\t")
   }
 }
 
@@ -56,6 +59,14 @@ test "OpenMetrics special numbers parse and format" {
     Ok(value) => inspect(value.is_nan(), content="true")
     Err(error) => fail(error)
   }
+  match @moonopenmetrics.parse_number("-infinity") {
+    Ok(value) => inspect(@moonopenmetrics.format_number(value), content="-Inf")
+    Err(error) => fail(error)
+  }
+  match @moonopenmetrics.parse_number("nan") {
+    Ok(value) => inspect(value.is_nan(), content="true")
+    Err(error) => fail(error)
+  }
   match @moonopenmetrics.parse_number("1.25e2") {
     Ok(value) => inspect(value, content="125")
     Err(error) => fail(error)
@@ -68,9 +79,29 @@ test "malformed numeric tokens fail without raising" {
     Ok(_) => fail("expected number failure")
     Err(error) => inspect(error, content="invalid OpenMetrics number '12ms'")
   }
-  match @moonopenmetrics.parse_timestamp("1.5") {
-    Ok(_) => fail("expected timestamp failure")
-    Err(error) => inspect(error, content="invalid timestamp '1.5'")
+  match @moonopenmetrics.parse_timestamp("1520879607.789") {
+    Ok(timestamp) => inspect(timestamp, content="1520879607.789")
+    Err(error) => fail(error)
+  }
+  match @moonopenmetrics.parse_number("1_000") {
+    Ok(_) => fail("OpenMetrics numbers must not use underscores")
+    Err(error) => inspect(error, content="invalid OpenMetrics number '1_000'")
+  }
+  match @moonopenmetrics.parse_number("0x10") {
+    Ok(_) => fail("OpenMetrics numbers must be decimal")
+    Err(error) => inspect(error, content="invalid OpenMetrics number '0x10'")
+  }
+  match @moonopenmetrics.parse_timestamp("1_000") {
+    Ok(_) => fail("timestamps must not use underscores")
+    Err(error) => inspect(error, content="invalid timestamp '1_000'")
+  }
+  match @moonopenmetrics.parse_number("1e9999") {
+    Ok(_) => fail("overflowing decimal must not become an infinity token")
+    Err(_) => ()
+  }
+  match @moonopenmetrics.parse_timestamp("1e9999") {
+    Ok(_) => fail("overflowing timestamp must not be accepted")
+    Err(_) => ()
   }
 }
 
@@ -107,14 +138,14 @@ test "label set parser rejects missing quotes and trailing comma" {
 
 ///|
 test "sample parser handles labels, timestamps, and exemplars" {
-  let input = "http_requests_total{method=\"GET\"} 7 1720000000000 # {trace_id=\"abc\"} 1 1720000000001"
+  let input = "http_requests_total{method=\"GET\"} 7 1520879607.789 # {trace_id=\"abc\"} 1 1520879608.125"
   match @moonopenmetrics.parse_sample_line(input) {
     Err(error) => fail(error.to_string())
     Ok(sample) => {
       inspect(sample.name, content="http_requests_total")
       inspect(sample.value, content="7")
       match sample.timestamp {
-        Some(timestamp) => inspect(timestamp, content="1720000000000")
+        Some(timestamp) => inspect(timestamp, content="1520879607.789")
         None => fail("expected sample timestamp")
       }
       match sample.label("method") {
@@ -126,7 +157,7 @@ test "sample parser handles labels, timestamps, and exemplars" {
         Some(exemplar) => {
           inspect(exemplar.labels[0].value, content="abc")
           match exemplar.timestamp {
-            Some(timestamp) => inspect(timestamp, content="1720000000001")
+            Some(timestamp) => inspect(timestamp, content="1520879608.125")
             None => fail("expected exemplar timestamp")
           }
         }
@@ -205,9 +236,9 @@ test "normalize emits metadata in canonical order and is idempotent" {
   inspect(
     normalized,
     content=(
-      #|# HELP temperature_celsius room temperature
       #|# TYPE temperature_celsius gauge
       #|# UNIT temperature_celsius celsius
+      #|# HELP temperature_celsius room temperature
       #|temperature_celsius{room="lab"} 21.5
       #|# EOF
       #|

@@ -42,7 +42,7 @@ fn parse_exemplar_from(
     Err(error) =>
       return Err(ParseError::new(line, cursor.position() + 1, error))
   }
-  let mut timestamp : Int64? = None
+  let mut timestamp : Double? = None
   if cursor.take_horizontal_space() {
     if !cursor.is_end() {
       let timestamp_text = cursor.read_token()
@@ -99,7 +99,7 @@ pub fn parse_sample_line(
     Ok(value) => value
     Err(error) => return sample_error(line, cursor, error)
   }
-  let mut timestamp : Int64? = None
+  let mut timestamp : Double? = None
   let mut exemplar : Exemplar? = None
   if cursor.take_horizontal_space() && !cursor.is_end() {
     if cursor.peek() == Some('#') {
