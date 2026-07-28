@@ -8,12 +8,6 @@ repository = "https://github.com/pxgt/moonopenmetrics"
 
 license = "Apache-2.0"
 
-keywords = [
-  "openmetrics",
-  "prometheus",
-  "metrics",
-  "observability",
-  "parser",
-]
+keywords = [ "openmetrics", "prometheus", "metrics", "observability", "parser" ]
 
 description = "OpenMetrics 1.0 text parser, canonical encoder, semantic validator, and in-memory registry for MoonBit."

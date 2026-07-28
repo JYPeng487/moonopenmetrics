@@ -1,0 +1,146 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "Xpeng/moonopenmetrics"
+
+// Values
+pub fn encode(Document, include_eof? : Bool) -> String
+
+pub fn encode_label_set(Array[Label]) -> String
+
+pub fn encode_sample(Sample) -> String
+
+pub fn escape_help(StringView) -> String
+
+pub fn escape_label_value(StringView) -> String
+
+pub fn format_number(Double) -> String
+
+pub fn is_valid(Document) -> Bool
+
+pub fn is_valid_label_name(StringView) -> Bool
+
+pub fn is_valid_metric_name(StringView) -> Bool
+
+pub fn normalize(StringView) -> Result[String, ParseError]
+
+pub fn parse(StringView) -> Result[Document, ParseError]
+
+pub fn parse_document(StringView) -> Result[Document, ParseError]
+
+pub fn parse_label_set(StringView) -> Result[Array[Label], String]
+
+pub fn parse_number(StringView) -> Result[Double, String]
+
+pub fn parse_sample_line(StringView, line? : Int) -> Result[Sample, ParseError]
+
+pub fn parse_timestamp(StringView) -> Result[Int64, String]
+
+pub fn unescape_help(StringView) -> Result[String, String]
+
+pub fn unescape_label_value(StringView) -> Result[String, String]
+
+pub fn validate(Document) -> ValidationReport
+
+// Errors
+
+// Types and methods
+pub(all) struct Document {
+  families : Array[MetricFamily]
+  has_eof : Bool
+} derive(Eq)
+pub fn Document::family(Self, StringView) -> MetricFamily?
+pub fn Document::new() -> Self
+pub fn Document::to_text(Self, include_eof? : Bool) -> String
+
+pub(all) struct Exemplar {
+  labels : Array[Label]
+  value : Double
+  timestamp : Int64?
+} derive(Eq)
+pub fn Exemplar::new(Array[Label], Double, timestamp? : Int64) -> Self
+
+pub(all) struct Label {
+  name : String
+  value : String
+} derive(Eq)
+pub fn Label::new(String, String) -> Self
+
+pub(all) struct MetricFamily {
+  name : String
+  help : String?
+  metric_type : MetricType
+  unit : String?
+  samples : Array[Sample]
+} derive(Eq)
+pub fn MetricFamily::add_sample(Self, Sample) -> Self
+pub fn MetricFamily::new(String, metric_type? : MetricType, help? : String, unit? : String) -> Self
+
+pub(all) enum MetricType {
+  Unknown
+  Counter
+  Gauge
+  Histogram
+  GaugeHistogram
+  Summary
+  Info
+  StateSet
+} derive(Eq)
+pub fn MetricType::from_keyword(StringView) -> Result[Self, String]
+pub fn MetricType::to_keyword(Self) -> String
+
+pub(all) struct ParseError {
+  line : Int
+  column : Int
+  message : String
+} derive(Eq)
+pub fn ParseError::new(Int, Int, String) -> Self
+pub fn ParseError::to_string(Self) -> String
+
+pub struct Registry {
+  // private fields
+}
+pub fn Registry::increment_counter(Self, StringView, delta? : Double, labels? : Array[Label]) -> Result[Unit, String]
+pub fn Registry::length(Self) -> Int
+pub fn Registry::new() -> Self
+pub fn Registry::observe_histogram(Self, StringView, Double, Array[Double], labels? : Array[Label]) -> Result[Unit, String]
+pub fn Registry::register(Self, String, MetricType, help? : String, unit? : String) -> Result[Unit, String]
+pub fn Registry::set_gauge(Self, StringView, Double, labels? : Array[Label]) -> Result[Unit, String]
+pub fn Registry::set_sample(Self, StringView, Sample) -> Result[Unit, String]
+pub fn Registry::snapshot(Self) -> Document
+pub fn Registry::to_text(Self) -> String
+
+pub(all) struct Sample {
+  name : String
+  labels : Array[Label]
+  value : Double
+  timestamp : Int64?
+  exemplar : Exemplar?
+} derive(Eq)
+pub fn Sample::label(Self, StringView) -> String?
+pub fn Sample::new(String, Double, labels? : Array[Label], timestamp? : Int64, exemplar? : Exemplar) -> Self
+
+pub(all) enum Severity {
+  Warning
+  Error
+} derive(Eq)
+
+pub(all) struct ValidationIssue {
+  severity : Severity
+  code : String
+  family : String
+  sample : String?
+  message : String
+} derive(Eq)
+pub fn ValidationIssue::error(String, String, String, sample? : String) -> Self
+pub fn ValidationIssue::warning(String, String, String, sample? : String) -> Self
+
+pub(all) struct ValidationReport {
+  issues : Array[ValidationIssue]
+  error_count : Int
+  warning_count : Int
+} derive(Eq)
+pub fn ValidationReport::is_valid(Self) -> Bool
+
+// Type aliases
+
+// Traits
+

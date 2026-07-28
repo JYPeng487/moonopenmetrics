@@ -1,9 +1,235 @@
 # moonopenmetrics
 
-`moonopenmetrics` is a MoonBit implementation of the OpenMetrics 1.0 text
-exposition format. It parses metric families into typed data, emits a stable
-canonical representation, validates cross-line semantics, and provides a small
-in-memory registry.
+[![CI](https://github.com/pxgt/moonopenmetrics/actions/workflows/ci.yml/badge.svg)](https://github.com/pxgt/moonopenmetrics/actions/workflows/ci.yml)
 
-The project is under active construction. The public API and reproducible
-examples are documented here as each layer lands.
+`moonopenmetrics` is a pure MoonBit implementation of the
+[OpenMetrics 1.0](https://github.com/prometheus/OpenMetrics/blob/main/specification/OpenMetrics.md)
+text exposition format. It turns scrape text into typed metric families, emits
+a stable canonical form, reports cross-line semantic errors, and includes a
+deterministic in-memory registry.
+
+The library has no network stack, background thread, global clock, or runtime
+service dependency. Its parsing, validation, aggregation, and encoding logic can
+therefore be reused from JS, Wasm, Wasm-GC, and native programs.
+
+## What it provides
+
+- HELP, TYPE, UNIT, sample, exemplar, timestamp, comment, and EOF parsing
+- Counter, gauge, histogram, gauge-histogram, summary, info, state-set, and
+  unknown family models
+- OpenMetrics `NaN`, `+Inf`, `-Inf`, decimal, and scientific numbers
+- Quoted label escaping and HELP escaping with useful line/column failures
+- Canonical output with stable family, sample, and label order
+- Semantic checks for family suffixes, duplicate series/labels, counter totals,
+  histogram components and infinity buckets, summary quantiles, info/state-set
+  values, exemplar placement, unit naming, and mandatory EOF
+- An in-memory registry with counter increment, gauge set, and cumulative
+  histogram observation
+- A runnable `validate` / `normalize` command demonstration
+- Black-box tests for valid inputs, malformed inputs, edge cases, round trips,
+  validation diagnostics, and registry aggregation
+
+## Install
+
+After the first public release:
+
+```bash
+moon add Xpeng/moonopenmetrics
+```
+
+Import the package from `moon.pkg`:
+
+```text
+import {
+  "Xpeng/moonopenmetrics",
+}
+```
+
+## Parse, validate, and normalize
+
+```mbt check
+///|
+test {
+  let input =
+    #|# HELP requests processed requests
+    #|# TYPE requests counter
+    #|requests_total{method="GET"} 3
+    #|# EOF
+    #|
+  let document = match @moonopenmetrics.parse(input) {
+    Ok(document) => document
+    Err(error) => fail(error.to_string())
+  }
+  let report = @moonopenmetrics.validate(document)
+  inspect(report.error_count, content="0")
+  inspect(document.families.length(), content="1")
+  inspect(@moonopenmetrics.encode(document).contains("# EOF"), content="true")
+}
+```
+
+`parse` is intentionally syntax-oriented: it returns a document without
+`# EOF` and records `has_eof=false`. Call `validate` when strict OpenMetrics
+conformance matters. `normalize` combines parse and canonical encode without
+discarding a syntax error.
+
+## Record application metrics
+
+```mbt check
+///|
+test {
+  let registry = @moonopenmetrics.Registry::new()
+  match
+    registry.register(
+      "requests",
+      @moonopenmetrics.Counter,
+      help="processed requests",
+    ) {
+    Ok(_) => ()
+    Err(error) => fail(error)
+  }
+  match
+    registry.increment_counter("requests", delta=2.0, labels=[
+      @moonopenmetrics.Label::new("method", "GET"),
+    ]) {
+    Ok(_) => ()
+    Err(error) => fail(error)
+  }
+  let text = registry.to_text()
+  inspect(text.contains("requests_total{method=\"GET\"} 2"), content="true")
+  inspect(
+    @moonopenmetrics.validate(registry.snapshot()).error_count,
+    content="0",
+  )
+}
+```
+
+For histograms, pass finite and strictly increasing upper bounds. The registry
+creates the required positive-infinity bucket and maintains cumulative
+`_bucket`, `_sum`, and `_count` samples:
+
+```mbt check
+///|
+test {
+  let registry = @moonopenmetrics.Registry::new()
+  match
+    registry.register(
+      "latency_seconds",
+      @moonopenmetrics.Histogram,
+      help="request latency",
+      unit="seconds",
+    ) {
+    Ok(_) => ()
+    Err(error) => fail(error)
+  }
+  match registry.observe_histogram("latency_seconds", 0.2, [0.1, 0.5, 1.0]) {
+    Ok(_) => ()
+    Err(error) => fail(error)
+  }
+  inspect(
+    registry.to_text().contains("latency_seconds_bucket{le=\"+Inf\"} 1"),
+    content="true",
+  )
+}
+```
+
+## Runnable command
+
+Run the bundled valid counter/histogram exposition:
+
+```bash
+moon run cmd/main
+```
+
+The explicit commands are:
+
+```bash
+moon run cmd/main -- validate
+moon run cmd/main -- normalize
+moon run cmd/main -- help
+```
+
+With no text argument they use the bundled demonstration. To validate your own
+text, supply the complete document as the next argument. In PowerShell, for
+example:
+
+```powershell
+$metrics = Get-Content -Raw examples/complete.om
+moon run cmd/main -- validate $metrics
+```
+
+The command aborts on syntax errors or semantic validation errors, so it can be
+used as a small CI gate. The reusable library itself never reads a file or
+terminates a process.
+
+## Data model
+
+| Type | Purpose |
+|---|---|
+| `Document` | Ordered families plus presence of the EOF marker |
+| `MetricFamily` | HELP, TYPE, UNIT, and the family's samples |
+| `Sample` | Name, labels, value, optional timestamp and exemplar |
+| `Exemplar` | Observation labels, value, and optional timestamp |
+| `ValidationReport` | Structured issues plus error/warning counts |
+| `Registry` | Explicit, deterministic in-memory aggregation |
+
+All concrete data fields are readable. Constructors such as `Label::new`,
+`Sample::new`, `MetricFamily::new`, and `Registry::new` support programmatic
+documents as well as parsed text.
+
+## Compatibility boundary
+
+The implementation targets the widely interoperable ASCII identifier grammar
+used by Prometheus and OpenMetrics text:
+
+- metric: `[A-Za-z_:][A-Za-z0-9_:]*`
+- label: `[A-Za-z_][A-Za-z0-9_]*`
+
+Label values and HELP text are Unicode. The optional quoted UTF-8 identifier
+extension is not implemented in version 0.1.0. The parser is canonicalizing,
+not lossless: unknown comments and original whitespace are not retained.
+
+The validator covers the metric-family invariants listed above. It does not yet
+prove bucket monotonicity independently for every arbitrary multi-label
+histogram parsed from text; the registry does guarantee monotonic cumulative
+buckets for observations it creates. Protobuf exchange, HTTP serving/scraping,
+file I/O, and concurrent mutation are outside this text-format library.
+
+See [docs/compatibility.md](docs/compatibility.md) for the detailed support
+matrix and design decisions.
+
+## Reproduce locally
+
+Using the MoonBit toolchain:
+
+```bash
+moon fmt --check
+moon info --target all
+moon check --target all --deny-warn
+moon test --target all --deny-warn
+moon build --target all
+moon run cmd/main
+moon package
+```
+
+The repository CI runs the same formatting, interface, build, test, runnable
+example, packaging, and no-drift checks.
+
+## Project layout
+
+```text
+model.mbt                    public domain model
+text.mbt / number.mbt        lexical rules and escaping
+labels.mbt                   label parser and encoder
+sample_parser.mbt            sample, timestamp, and exemplar grammar
+parser.mbt / encoder.mbt     complete document conversion
+validation.mbt               cross-line semantic checks
+registry.mbt                 deterministic aggregation
+cmd/main                     runnable validator/normalizer
+examples/complete.om         reproducible fixture
+```
+
+## License
+
+Apache-2.0. This is an independent implementation based on the public
+OpenMetrics specification; it contains no copied Prometheus implementation
+code.

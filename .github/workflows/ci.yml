@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install MoonBit
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Record toolchain
+        run: moon version --all
+
+      - name: Check formatting
+        run: moon fmt --check
+
+      - name: Generate public interfaces
+        run: moon info --target all
+
+      - name: Type-check every stable backend
+        run: moon check --target all --deny-warn
+
+      - name: Test every stable backend
+        run: moon test --target all --deny-warn
+
+      - name: Build every stable backend
+        run: moon build --target all
+
+      - name: Run the bundled end-to-end example
+        run: moon run cmd/main
+
+      - name: Verify package contents
+        run: moon package
+
+      - name: Reject generated or formatting drift
+        run: git diff --exit-code
