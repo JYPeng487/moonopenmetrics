@@ -44,8 +44,8 @@ fn input_from_args(args : Array[String]) -> String {
 ///|
 fn print_issue(issue : @moonopenmetrics.ValidationIssue) -> Unit {
   let severity = match issue.severity {
-    @moonopenmetrics.Error => "error"
-    @moonopenmetrics.Warning => "warning"
+    Error => "error"
+    Warning => "warning"
   }
   let family = if issue.family == "" { "<document>" } else { issue.family }
   let sample = match issue.sample {
