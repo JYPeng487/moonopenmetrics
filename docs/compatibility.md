@@ -1,6 +1,6 @@
 # OpenMetrics 1.0 compatibility
 
-This document makes the version 0.1.0 boundary explicit. “Supported” means the
+This document makes the version 0.1.x boundary explicit. “Supported” means the
 behavior has a public API and automated tests. “Validated” means semantic
 checks run after syntactic parsing.
 

@@ -82,12 +82,7 @@ error.
 ///|
 test {
   let registry = @moonopenmetrics.Registry::new()
-  match
-    registry.register(
-      "requests",
-      @moonopenmetrics.Counter,
-      help="processed requests",
-    ) {
+  match registry.register("requests", Counter, help="processed requests") {
     Ok(_) => ()
     Err(error) => fail(error)
   }
@@ -119,7 +114,7 @@ test {
   match
     registry.register(
       "latency_seconds",
-      @moonopenmetrics.Histogram,
+      Histogram,
       help="request latency",
       unit="seconds",
     ) {

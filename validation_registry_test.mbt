@@ -196,17 +196,11 @@ test "empty exemplar labels are valid but metric placement is checked" {
 ///|
 test "registry updates counters and gauges deterministically" {
   let registry = @moonopenmetrics.Registry::new()
-  unit_ok(
-    registry.register(
-      "requests",
-      @moonopenmetrics.Counter,
-      help="processed requests",
-    ),
-  )
+  unit_ok(registry.register("requests", Counter, help="processed requests"))
   unit_ok(
     registry.register(
       "temperature_celsius",
-      @moonopenmetrics.Gauge,
+      Gauge,
       help="room temperature",
       unit="celsius",
     ),
@@ -238,8 +232,8 @@ test "registry updates counters and gauges deterministically" {
 ///|
 test "registry rejects duplicate families type mismatches and negative deltas" {
   let registry = @moonopenmetrics.Registry::new()
-  unit_ok(registry.register("jobs", @moonopenmetrics.Gauge))
-  match registry.register("jobs", @moonopenmetrics.Gauge) {
+  unit_ok(registry.register("jobs", Gauge))
+  match registry.register("jobs", Gauge) {
     Ok(_) => fail("expected duplicate registration failure")
     Err(error) => inspect(error.contains("already registered"), content="true")
   }
@@ -247,7 +241,7 @@ test "registry rejects duplicate families type mismatches and negative deltas" {
     Ok(_) => fail("expected type mismatch")
     Err(error) => inspect(error.contains("expected counter"), content="true")
   }
-  unit_ok(registry.register("requests", @moonopenmetrics.Counter))
+  unit_ok(registry.register("requests", Counter))
   match registry.increment_counter("requests", delta=-1.0) {
     Ok(_) => fail("expected negative delta failure")
     Err(error) => inspect(error.contains("non-negative"), content="true")
@@ -260,7 +254,7 @@ test "histogram observation maintains cumulative buckets sum and count" {
   unit_ok(
     registry.register(
       "latency_seconds",
-      @moonopenmetrics.Histogram,
+      Histogram,
       help="request latency",
       unit="seconds",
     ),
@@ -285,7 +279,7 @@ test "histogram observation maintains cumulative buckets sum and count" {
 ///|
 test "histogram registry keeps one bucket schema per label set" {
   let registry = @moonopenmetrics.Registry::new()
-  unit_ok(registry.register("latency", @moonopenmetrics.Histogram))
+  unit_ok(registry.register("latency", Histogram))
   unit_ok(
     registry.observe_histogram("latency", 0.5, [1.0], labels=[
       @moonopenmetrics.Label::new("route", "/"),
@@ -309,7 +303,7 @@ test "histogram registry keeps one bucket schema per label set" {
 ///|
 test "histogram registry rejects unordered or infinite finite buckets" {
   let registry = @moonopenmetrics.Registry::new()
-  unit_ok(registry.register("size_bytes", @moonopenmetrics.Histogram))
+  unit_ok(registry.register("size_bytes", Histogram))
   match registry.observe_histogram("size_bytes", 2.0, [5.0, 1.0]) {
     Ok(_) => fail("expected unordered bounds failure")
     Err(error) => inspect(error.contains("strictly increasing"), content="true")
@@ -327,9 +321,9 @@ test "histogram registry rejects unordered or infinite finite buckets" {
 ///|
 test "distribution registry setters reject reserved grouping labels" {
   let registry = @moonopenmetrics.Registry::new()
-  unit_ok(registry.register("latency", @moonopenmetrics.Histogram))
-  unit_ok(registry.register("depth", @moonopenmetrics.GaugeHistogram))
-  unit_ok(registry.register("sizes", @moonopenmetrics.Summary))
+  unit_ok(registry.register("latency", Histogram))
+  unit_ok(registry.register("depth", GaugeHistogram))
+  unit_ok(registry.register("sizes", Summary))
   match
     registry.observe_histogram("latency", 1.0, [1.0], labels=[
       @moonopenmetrics.Label::new("le", "caller"),
@@ -357,7 +351,7 @@ test "distribution registry setters reject reserved grouping labels" {
 test "empty programmatic metadata is normalized as absent" {
   let family = @moonopenmetrics.MetricFamily::new(
     "mode",
-    metric_type=@moonopenmetrics.StateSet,
+    metric_type=StateSet,
     help="",
     unit="",
   )
@@ -381,7 +375,7 @@ test "empty programmatic metadata is normalized as absent" {
 ///|
 test "set_sample preserves replacement timestamps and exemplars" {
   let registry = @moonopenmetrics.Registry::new()
-  unit_ok(registry.register("jobs", @moonopenmetrics.Gauge))
+  unit_ok(registry.register("jobs", Gauge))
   unit_ok(
     registry.set_sample(
       "jobs",
@@ -439,7 +433,7 @@ test "set_sample preserves replacement timestamps and exemplars" {
 ///|
 test "registry rejects observations that would make histogram sums invalid" {
   let registry = @moonopenmetrics.Registry::new()
-  unit_ok(registry.register("latency", @moonopenmetrics.Histogram))
+  unit_ok(registry.register("latency", Histogram))
   match registry.observe_histogram("latency", -1.0, [1.0]) {
     Ok(_) => fail("expected negative observation failure")
     Err(error) => inspect(error.contains("non-negative"), content="true")
@@ -457,7 +451,7 @@ test "registry rejects observations that would make histogram sums invalid" {
 ///|
 test "summary registry rejects invalid sums counts and empty quantiles" {
   let registry = @moonopenmetrics.Registry::new()
-  unit_ok(registry.register("latency", @moonopenmetrics.Summary))
+  unit_ok(registry.register("latency", Summary))
   match registry.set_summary("latency", [], 1.0, 0.5) {
     Ok(_) => fail("expected fractional count failure")
     Err(error) => inspect(error.contains("integer"), content="true")
@@ -479,7 +473,7 @@ test "summary registry rejects invalid sums counts and empty quantiles" {
 ///|
 test "gauge-histogram registry rejects invalid sums and counts" {
   let registry = @moonopenmetrics.Registry::new()
-  unit_ok(registry.register("depth", @moonopenmetrics.GaugeHistogram))
+  unit_ok(registry.register("depth", GaugeHistogram))
   match registry.set_gauge_histogram("depth", [], 1.0, 0.5) {
     Ok(_) => fail("expected fractional total count failure")
     Err(error) => inspect(error.contains("integer"), content="true")

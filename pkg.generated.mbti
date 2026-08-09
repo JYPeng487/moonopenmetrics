@@ -189,4 +189,3 @@ pub fn ValidationReport::to_text(Self) -> String
 // Type aliases
 
 // Traits
-

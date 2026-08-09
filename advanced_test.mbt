@@ -79,7 +79,7 @@ test "exemplar label budget is enforced" {
   let long_value = "x".repeat(129).to_string()
   let family = @moonopenmetrics.MetricFamily::new(
     "requests",
-    metric_type=@moonopenmetrics.Counter,
+    metric_type=Counter,
     help="processed requests",
   ).add_sample(
     @moonopenmetrics.Sample::new(
@@ -684,15 +684,9 @@ test "multi-sample metrics cannot mix missing and explicit timestamps" {
 ///|
 test "registry creates valid info and stateset families" {
   let registry = @moonopenmetrics.Registry::new()
+  unit_ok(registry.register("build", Info, help="build information"))
   unit_ok(
-    registry.register("build", @moonopenmetrics.Info, help="build information"),
-  )
-  unit_ok(
-    registry.register(
-      "service_mode",
-      @moonopenmetrics.StateSet,
-      help="service operating mode",
-    ),
+    registry.register("service_mode", StateSet, help="service operating mode"),
   )
   unit_ok(
     registry.set_info("build", labels=[
@@ -716,7 +710,7 @@ test "registry creates valid info and stateset families" {
 ///|
 test "state registry protects its family-named label" {
   let registry = @moonopenmetrics.Registry::new()
-  unit_ok(registry.register("mode", @moonopenmetrics.StateSet))
+  unit_ok(registry.register("mode", StateSet))
   match
     registry.set_state("mode", "ready", true, labels=[
       @moonopenmetrics.Label::new("mode", "duplicate"),
@@ -730,13 +724,7 @@ test "state registry protects its family-named label" {
 ///|
 test "registry replaces a complete summary label group" {
   let registry = @moonopenmetrics.Registry::new()
-  unit_ok(
-    registry.register(
-      "latency",
-      @moonopenmetrics.Summary,
-      help="latency summary",
-    ),
-  )
+  unit_ok(registry.register("latency", Summary, help="latency summary"))
   unit_ok(
     registry.set_summary(
       "latency",
@@ -763,7 +751,7 @@ test "registry replaces a complete summary label group" {
 ///|
 test "summary registry rejects invalid quantile tables" {
   let registry = @moonopenmetrics.Registry::new()
-  unit_ok(registry.register("latency", @moonopenmetrics.Summary))
+  unit_ok(registry.register("latency", Summary))
   match registry.set_summary("latency", [(0.9, 20.0), (0.5, 10.0)], 30.0, 2.0) {
     Ok(_) => fail("expected quantile ordering failure")
     Err(error) => inspect(error.contains("strictly increasing"), content="true")
@@ -780,7 +768,7 @@ test "gauge-histogram setter emits a complete valid family" {
   unit_ok(
     registry.register(
       "queue_depth",
-      @moonopenmetrics.GaugeHistogram,
+      GaugeHistogram,
       help="queue depth distribution",
     ),
   )
@@ -805,7 +793,7 @@ test "gauge-histogram setter emits a complete valid family" {
 ///|
 test "gauge-histogram setter rejects decreasing counts" {
   let registry = @moonopenmetrics.Registry::new()
-  unit_ok(registry.register("depth", @moonopenmetrics.GaugeHistogram))
+  unit_ok(registry.register("depth", GaugeHistogram))
   match
     registry.set_gauge_histogram("depth", [(1.0, 4.0), (5.0, 3.0)], 7.0, 5.0) {
     Ok(_) => fail("expected cumulative count failure")
@@ -816,7 +804,7 @@ test "gauge-histogram setter rejects decreasing counts" {
 ///|
 test "registry reset keeps metadata and removal drops the family" {
   let registry = @moonopenmetrics.Registry::new()
-  unit_ok(registry.register("jobs", @moonopenmetrics.Gauge, help="active jobs"))
+  unit_ok(registry.register("jobs", Gauge, help="active jobs"))
   unit_ok(registry.set_gauge("jobs", 3.0))
   unit_ok(registry.reset_family("jobs"))
   match registry.snapshot().family("jobs") {
@@ -885,11 +873,11 @@ test "merge conflict policies reject keep first or keep last" {
     Err(error) =>
       inspect(error.message.contains("duplicate series"), content="true")
   }
-  match @moonopenmetrics.merge(left, right, policy=@moonopenmetrics.KeepFirst) {
+  match @moonopenmetrics.merge(left, right, policy=KeepFirst) {
     Err(error) => fail(error.to_string())
     Ok(document) => inspect(document.families[0].samples[0].value, content="1")
   }
-  match @moonopenmetrics.merge(left, right, policy=@moonopenmetrics.KeepLast) {
+  match @moonopenmetrics.merge(left, right, policy=KeepLast) {
     Err(error) => fail(error.to_string())
     Ok(document) => inspect(document.families[0].samples[0].value, content="2")
   }
