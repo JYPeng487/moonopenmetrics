@@ -1,6 +1,7 @@
 # moonopenmetrics
 
 [![CI](https://github.com/JYPeng487/moonopenmetrics/actions/workflows/ci.yml/badge.svg)](https://github.com/JYPeng487/moonopenmetrics/actions/workflows/ci.yml)
+[![license](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 `moonopenmetrics` 是一个纯 MoonBit 编写的 OpenMetrics 1.0 文本处理库。
 它可以把指标文本解析为类型化文档，检查跨行语义约束，并输出稳定的规范化文本。
@@ -72,11 +73,11 @@ moon run cmd/main -- help
 ```bash
 moon fmt --check
 moon info --target all
-moon check --target all --deny-warn
-moon test --target all --deny-warn
+moon check --target all --deny-warn --warn-list +73
+moon test --target all --deny-warn --warn-list +73
 moon build --target all
 moon run cmd/main
-moon package
+moon package --frozen
 ```
 
 GitHub Actions 会执行同样的格式、接口、检查、测试、构建、示例和打包流程。
@@ -86,7 +87,11 @@ GitHub Actions 会执行同样的格式、接口、检查、测试、构建、�
 本文件用于 GitHub 和 GitLink 的仓库首页展示。
 [README.mbt.md](README.mbt.md) 是完整文档，其中的 `mbt check` 代码块会被
 MoonBit 工具链检查和测试；详细兼容范围见
-[docs/compatibility.md](docs/compatibility.md)。
+[docs/compatibility.md](docs/compatibility.md)。项目架构与验收复现记录见
+[docs/architecture.md](docs/architecture.md) 和
+[docs/verification.md](docs/verification.md)。贡献规则、安全策略和版本记录见
+[CONTRIBUTING.md](CONTRIBUTING.md)、[SECURITY.md](SECURITY.md) 与
+[CHANGELOG.md](CHANGELOG.md)。
 
 ## 许可证
 
